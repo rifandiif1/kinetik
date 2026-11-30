@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">KinetiCode</string>
+    <string name="nav_studio">Studio</string>
+    <string name="nav_lyrics">Lyrics</string>
+    <string name="nav_renders">Renders</string>
+    <string name="nav_github">GitHub</string>
+    <string name="action_pick_media">Upload Audio / Video</string>
+    <string name="action_dispatch_render">Render di GitHub Actions</string>
+    <string name="action_export_zip">Export Kit ZIP</string>
+    <string name="action_test_connection">Test Koneksi</string>
+    <string name="action_install_workflow">Install Skill &amp; Workflow</string>
+</resources>

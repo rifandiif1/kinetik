@@ -1,0 +1,6 @@
+{
+  "name": "KinetiCode",
+  "description": "Android studio for creating 3D VS Code kinetic coding typography lyric videos and rendering them on GitHub Actions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

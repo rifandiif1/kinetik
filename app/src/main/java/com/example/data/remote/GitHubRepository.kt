@@ -1,0 +1,485 @@
+package com.example.data.remote
+
+import android.content.Context
+import android.net.Uri
+import android.util.Base64
+import com.example.data.model.ArtifactItem
+import com.example.data.model.ExtractedArtifactEntry
+import com.example.data.model.GitHubConfig
+import com.example.data.model.RepoConnectionResult
+import com.example.data.model.WorkflowRunItem
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
+import okhttp3.OkHttpClient
+import retrofit2.Retrofit
+import retrofit2.converter.moshi.MoshiConverterFactory
+import java.io.File
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.ZipInputStream
+import kotlin.math.min
+
+class GitHubRepository {
+
+    companion object {
+        const val WORKFLOW_FILE = "render-video.yml"
+        const val WORKFLOW_PATH = ".github/workflows/render-video.yml"
+        private const val MAX_BLOB_BYTES = 45L * 1024L * 1024L
+        private const val MULTI_UPLOAD_THRESHOLD_BYTES = 3 * 1024 * 1024 // Split media > 3 MB for parallel upload
+        private const val UPLOAD_CHUNK_BYTES = 2 * 1024 * 1024           // 2 MB per parallel upload part
+        private const val UPLOAD_CONCURRENCY = 4                         // 4 parallel upload threads
+        private const val DOWNLOAD_CONCURRENCY = 6                       // 6 parallel download threads
+    }
+
+    private val okHttp: OkHttpClient = OkHttpClient.Builder()
+        .dispatcher(Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 12
+        })
+        .connectionPool(ConnectionPool(12, 5, TimeUnit.MINUTES))
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(180, TimeUnit.SECONDS)
+        .addInterceptor { chain ->
+            val req = chain.request().newBuilder()
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .header("User-Agent", "KinetiCode-Android-Studio")
+                .build()
+            chain.proceed(req)
+        }
+        .build()
+
+    private val moshi: Moshi = Moshi.Builder()
+        .addLast(KotlinJsonAdapterFactory())
+        .build()
+
+    private val api: GitHubApiService = Retrofit.Builder()
+        .baseUrl("https://api.github.com/")
+        .client(okHttp)
+        .addConverterFactory(MoshiConverterFactory.create(moshi))
+        .build()
+        .create(GitHubApiService::class.java)
+
+    private fun authHeader(token: String) = "Bearer ${token.trim()}"
+
+    suspend fun testConnection(config: GitHubConfig): Result<RepoConnectionResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(config.isComplete) { "Lengkapi Owner, Repository, dan Personal Access Token terlebih dahulu." }
+            val auth = authHeader(config.token)
+            val repoResp = api.getRepo(auth, config.owner.trim(), config.repo.trim())
+            if (!repoResp.isSuccessful) {
+                error("GitHub HTTP ${repoResp.code()}: ${parseErrorBody(repoResp.errorBody()?.string())}")
+            }
+            val repo = repoResp.body() ?: error("Respons repository kosong.")
+            val wfResp = api.getContent(
+                auth = auth,
+                owner = config.owner.trim(),
+                repo = config.repo.trim(),
+                path = WORKFLOW_PATH,
+                ref = config.branch.ifBlank { repo.defaultBranch }
+            )
+            RepoConnectionResult(
+                fullName = repo.fullName,
+                defaultBranch = repo.defaultBranch,
+                isPrivate = repo.isPrivate,
+                workflowInstalled = wfResp.isSuccessful
+            )
+        }
+    }
+
+    suspend fun installSkillKit(
+        context: Context,
+        config: GitHubConfig,
+        onProgress: (String) -> Unit
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(config.isComplete) { "Konfigurasi GitHub belum lengkap." }
+            val filesToCommit = listOf(
+                WORKFLOW_PATH to readAssetBytes(context, "skill_kit/render-video.yml"),
+                "studio/package.json" to readAssetBytes(context, "skill_kit/package.json"),
+                "studio/engine.js" to readAssetBytes(context, "skill_kit/engine.js"),
+                "studio/index.html" to readAssetBytes(context, "skill_kit/index.html"),
+                "studio/server.mjs" to readAssetBytes(context, "skill_kit/server.mjs"),
+                "studio/scripts/extract_audio_beats.mjs" to readAssetBytes(context, "skill_kit/extract_audio_beats.mjs"),
+                "studio/scripts/render_120fps.mjs" to readAssetBytes(context, "skill_kit/render_120fps.mjs"),
+                "studio/scripts/tiktok_prep.mjs" to readAssetBytes(context, "skill_kit/tiktok_prep.mjs")
+            )
+
+            val commitSha = commitFilesAtomicallyParallel(
+                config = config,
+                files = filesToCommit,
+                commitMessage = "chore(kineticode): install VS Code 3D typography engine & multi-part GitHub Actions workflow",
+                onProgress = onProgress
+            )
+            "Skill & Workflow berhasil dipasang (${UPLOAD_CONCURRENCY}x parallel) di ${config.owner}/${config.repo} (${commitSha.take(7)})"
+        }
+    }
+
+    suspend fun dispatchRenderJob(
+        context: Context,
+        config: GitHubConfig,
+        jobId: String,
+        slug: String,
+        mediaUri: Uri,
+        mediaFileName: String,
+        choreographyJs: String,
+        jobJson: String,
+        startSec: Double,
+        durationSec: Double,
+        fps: Int,
+        makeTiktokHd: Boolean,
+        onProgress: (String) -> Unit
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(config.isComplete) { "Silakan hubungkan repo GitHub di tab GitHub terlebih dahulu." }
+            val auth = authHeader(config.token)
+            val owner = config.owner.trim()
+            val repo = config.repo.trim()
+            val branch = config.branch.trim().ifBlank { "main" }
+
+            onProgress("Memeriksa workflow render di repository...")
+            val wfCheck = api.getContent(auth, owner, repo, WORKFLOW_PATH, branch)
+            if (!wfCheck.isSuccessful) {
+                onProgress("Workflow belum ada — memasang engine & workflow otomatis...")
+                installSkillKit(context, config, onProgress).getOrThrow()
+            }
+
+            onProgress("Membaca file media ($mediaFileName)...")
+            val mediaBytes = context.contentResolver.openInputStream(mediaUri)?.use { it.readBytes() }
+                ?: error("Gagal membaca file audio/video yang dipilih.")
+            if (mediaBytes.size > MAX_BLOB_BYTES) {
+                error("Ukuran file (${mediaBytes.size / (1024 * 1024)} MB) melebihi batas aman upload langsung 45 MB. Potong klip atau gunakan audio MP3.")
+            }
+
+            val safeMediaName = mediaFileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val files = mutableListOf<Pair<String, ByteArray>>()
+            files.add("jobs/$jobId/choreography.js" to choreographyJs.toByteArray(Charsets.UTF_8))
+            files.add("jobs/$jobId/job.json" to jobJson.toByteArray(Charsets.UTF_8))
+
+            // Multi-part parallel split for media > 3 MB so 4 concurrent connections saturate mobile upload bandwidth!
+            if (mediaBytes.size > MULTI_UPLOAD_THRESHOLD_BYTES) {
+                var offset = 0
+                var partIdx = 0
+                while (offset < mediaBytes.size) {
+                    val end = min(mediaBytes.size, offset + UPLOAD_CHUNK_BYTES)
+                    val slice = mediaBytes.copyOfRange(offset, end)
+                    val partName = String.format(Locale.US, "jobs/%s/parts/part_%03d", jobId, partIdx)
+                    files.add(partName to slice)
+                    offset = end
+                    partIdx++
+                }
+            } else {
+                files.add("jobs/$jobId/$safeMediaName" to mediaBytes)
+            }
+
+            val commitSha = commitFilesAtomicallyParallel(
+                config = config,
+                files = files,
+                commitMessage = "feat(render): queue $slug ($jobId)",
+                onProgress = onProgress
+            )
+
+            onProgress("Memicu GitHub Actions workflow...")
+            val inputs = mapOf(
+                "job_id" to jobId,
+                "slug" to slug,
+                "audio_file" to safeMediaName,
+                "start_sec" to String.format(Locale.US, "%.2f", startSec),
+                "duration_sec" to String.format(Locale.US, "%.2f", durationSec),
+                "fps" to fps.toString(),
+                "make_tiktok_hd" to makeTiktokHd.toString()
+            )
+            val dispatchResp = api.dispatchWorkflow(
+                auth = auth,
+                owner = owner,
+                repo = repo,
+                workflowId = WORKFLOW_FILE,
+                body = WorkflowDispatchRequest(ref = branch, inputs = inputs)
+            )
+            if (!dispatchResp.isSuccessful) {
+                error("Gagal trigger workflow (HTTP ${dispatchResp.code()}): ${parseErrorBody(dispatchResp.errorBody()?.string())}. Pastikan PAT punya scope 'workflow'.")
+            }
+
+            "Render dimulai di GitHub Actions! Commit ${commitSha.take(7)} · Job $jobId"
+        }
+    }
+
+    suspend fun fetchWorkflowRuns(config: GitHubConfig): Result<List<WorkflowRunItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(config.isComplete) { "Hubungkan GitHub dulu di tab GitHub." }
+            val resp = api.getWorkflowRuns(
+                auth = authHeader(config.token),
+                owner = config.owner.trim(),
+                repo = config.repo.trim(),
+                workflowId = WORKFLOW_FILE
+            )
+            if (!resp.isSuccessful) {
+                if (resp.code() == 404) return@runCatching emptyList()
+                error("Gagal memuat runs (HTTP ${resp.code()}): ${parseErrorBody(resp.errorBody()?.string())}")
+            }
+            resp.body()?.workflowRuns.orEmpty().map { dto ->
+                WorkflowRunItem(
+                    id = dto.id,
+                    name = dto.name ?: "Render KinetiCode Video",
+                    displayTitle = dto.displayTitle ?: "Render #${dto.runNumber}",
+                    status = dto.status ?: "queued",
+                    conclusion = dto.conclusion,
+                    createdAt = dto.createdAt ?: "",
+                    htmlUrl = dto.htmlUrl ?: "https://github.com/${config.owner}/${config.repo}/actions",
+                    runNumber = dto.runNumber
+                )
+            }
+        }
+    }
+
+    suspend fun fetchRunArtifacts(config: GitHubConfig, runId: Long): Result<List<ArtifactItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(config.isComplete) { "Konfigurasi GitHub belum lengkap." }
+            val resp = api.getRunArtifacts(
+                auth = authHeader(config.token),
+                owner = config.owner.trim(),
+                repo = config.repo.trim(),
+                runId = runId
+            )
+            if (!resp.isSuccessful) {
+                error("Gagal memuat artifact (HTTP ${resp.code()}).")
+            }
+            resp.body()?.artifacts.orEmpty().map { dto ->
+                ArtifactItem(
+                    id = dto.id,
+                    name = dto.name,
+                    sizeInBytes = dto.sizeInBytes,
+                    archiveDownloadUrl = dto.archiveDownloadUrl,
+                    expired = dto.expired,
+                    createdAt = dto.createdAt
+                )
+            }
+        }
+    }
+
+    suspend fun downloadArtifactToUri(
+        context: Context,
+        config: GitHubConfig,
+        archiveDownloadUrl: String,
+        targetUri: Uri,
+        onProgress: (String) -> Unit
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val tempZip = File(context.cacheDir, "gh_dl_${System.currentTimeMillis()}.zip")
+            try {
+                MultiConnectionTransfer.downloadFileParallel(
+                    baseClient = okHttp,
+                    url = archiveDownloadUrl,
+                    authHeader = authHeader(config.token),
+                    destFile = tempZip,
+                    threadCount = DOWNLOAD_CONCURRENCY
+                ) { pct, speedMBs, mode ->
+                    onProgress("Download ($mode) $pct% · ${MultiConnectionTransfer.formatSpeed(speedMBs)}")
+                }
+                onProgress("Menyimpan ZIP ke lokasi tujuan...")
+                context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                    tempZip.inputStream().use { it.copyTo(out, 64 * 1024) }
+                } ?: error("Gagal menulis file ZIP tujuan.")
+            } finally {
+                tempZip.delete()
+            }
+            "Artifact ZIP berhasil diunduh!"
+        }
+    }
+
+    suspend fun downloadAndExtractArtifact(
+        context: Context,
+        config: GitHubConfig,
+        artifactId: Long,
+        archiveDownloadUrl: String,
+        onProgress: (String) -> Unit
+    ): Result<List<ExtractedArtifactEntry>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val targetDir = File(context.cacheDir, "gh_artifacts/$artifactId").apply {
+                if (exists()) deleteRecursively()
+                mkdirs()
+            }
+            val canonicalDir = targetDir.canonicalPath
+            val tempZip = File(targetDir, "artifact.zip")
+
+            MultiConnectionTransfer.downloadFileParallel(
+                baseClient = okHttp,
+                url = archiveDownloadUrl,
+                authHeader = authHeader(config.token),
+                destFile = tempZip,
+                threadCount = DOWNLOAD_CONCURRENCY
+            ) { pct, speedMBs, mode ->
+                onProgress("Download ($mode) $pct% · ${MultiConnectionTransfer.formatSpeed(speedMBs)}")
+            }
+
+            onProgress("Mengekstrak file MP4 hasil render...")
+            val extracted = mutableListOf<ExtractedArtifactEntry>()
+            ZipInputStream(tempZip.inputStream()).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    if (!entry.isDirectory) {
+                        val safeName = File(entry.name).name
+                        if (safeName.isNotBlank()) {
+                            val outFile = File(targetDir, safeName)
+                            if (outFile.canonicalPath.startsWith(canonicalDir)) {
+                                outFile.outputStream().use { zis.copyTo(it, 64 * 1024) }
+                                val isMp4 = safeName.endsWith(".mp4", ignoreCase = true)
+                                extracted.add(
+                                    ExtractedArtifactEntry(
+                                        fileName = safeName,
+                                        sizeBytes = outFile.length(),
+                                        cachePath = outFile.absolutePath,
+                                        isVideo = isMp4
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+            tempZip.delete()
+
+            extracted.sortedWith(
+                compareByDescending<ExtractedArtifactEntry> { it.isVideo }
+                    .thenByDescending { it.fileName.contains("TIKTOK", ignoreCase = true) }
+            )
+        }
+    }
+
+    suspend fun copyCachedFileToUri(
+        context: Context,
+        cachePath: String,
+        targetUri: Uri
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val src = File(cachePath)
+            require(src.exists()) { "File video sementara tidak ditemukan. Ekstrak ulang artifact." }
+            context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                src.inputStream().use { it.copyTo(out, 64 * 1024) }
+            } ?: error("Gagal membuka lokasi simpan video.")
+            "Video '${src.name}' berhasil disimpan ke perangkat!"
+        }
+    }
+
+    suspend fun saveCachedVideoDirectlyToGallery(
+        context: Context,
+        entry: ExtractedArtifactEntry
+    ): Result<Uri?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val src = File(entry.cachePath)
+            require(src.exists()) { "File video sementara tidak ditemukan." }
+            MultiConnectionTransfer.saveVideoToMediaStore(context, src, entry.fileName)
+        }
+    }
+
+    /**
+     * Multi-thread parallel Git blob uploader (4 concurrent HTTP connections) + single atomic Git commit.
+     */
+    private suspend fun commitFilesAtomicallyParallel(
+        config: GitHubConfig,
+        files: List<Pair<String, ByteArray>>,
+        commitMessage: String,
+        onProgress: (String) -> Unit
+    ): String {
+        val auth = authHeader(config.token)
+        val owner = config.owner.trim()
+        val repo = config.repo.trim()
+        val branch = config.branch.trim().ifBlank { "main" }
+
+        onProgress("Membaca HEAD branch '$branch'...")
+        val refResp = api.getBranchRef(auth, owner, repo, branch)
+        if (!refResp.isSuccessful) {
+            error("Branch '$branch' tidak ditemukan (HTTP ${refResp.code()}). Pastikan repository tidak kosong (buat minimal 1 README commit).")
+        }
+        val headCommitSha = refResp.body()?.obj?.sha ?: error("SHA commit HEAD tidak valid.")
+
+        val commitResp = api.getCommit(auth, owner, repo, headCommitSha)
+        if (!commitResp.isSuccessful) {
+            error("Gagal membaca commit HEAD (HTTP ${commitResp.code()}).")
+        }
+        val baseTreeSha = commitResp.body()?.tree?.sha ?: error("Tree SHA tidak valid.")
+
+        val totalBytes = files.sumOf { it.second.size.toLong() }.coerceAtLeast(1L)
+        val uploadedBytes = AtomicLong(0L)
+        val doneCount = AtomicInteger(0)
+        val startNs = System.nanoTime()
+        val semaphore = Semaphore(UPLOAD_CONCURRENCY)
+
+        onProgress("Upload ${UPLOAD_CONCURRENCY}x Multi-Thread (${files.size} bagian)...")
+
+        val treeEntries = coroutineScope {
+            files.map { (path, bytes) ->
+                async(Dispatchers.IO) {
+                    semaphore.withPermit {
+                        val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                        val blobResp = api.createBlob(auth, owner, repo, CreateBlobRequest(content = base64, encoding = "base64"))
+                        if (!blobResp.isSuccessful) {
+                            error("Gagal upload $path (HTTP ${blobResp.code()}): ${parseErrorBody(blobResp.errorBody()?.string())}")
+                        }
+                        val blobSha = blobResp.body()?.sha ?: error("Blob SHA kosong untuk $path")
+                        val done = doneCount.incrementAndGet()
+                        val bytesDone = uploadedBytes.addAndGet(bytes.size.toLong())
+                        val elapsedSec = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.05)
+                        val speedMBs = (bytesDone / (1024.0 * 1024.0)) / elapsedSec
+                        val pct = ((bytesDone * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                        onProgress("Upload (${UPLOAD_CONCURRENCY}x Multi-Thread) $pct% · $done/${files.size} · ${MultiConnectionTransfer.formatSpeed(speedMBs)}")
+                        TreeEntryRequest(path = path, sha = blobSha)
+                    }
+                }
+            }.awaitAll()
+        }
+
+        onProgress("Menyusun Git tree & commit atomik...")
+        val treeResp = api.createTree(auth, owner, repo, CreateTreeRequest(baseTree = baseTreeSha, tree = treeEntries))
+        if (!treeResp.isSuccessful) {
+            error("Gagal membuat Git tree (HTTP ${treeResp.code()}): ${parseErrorBody(treeResp.errorBody()?.string())}")
+        }
+        val newTreeSha = treeResp.body()?.sha ?: error("New tree SHA kosong.")
+
+        val newCommitResp = api.createCommit(
+            auth, owner, repo,
+            CreateCommitRequest(
+                message = commitMessage,
+                tree = newTreeSha,
+                parents = listOf(headCommitSha)
+            )
+        )
+        if (!newCommitResp.isSuccessful) {
+            error("Gagal membuat commit (HTTP ${newCommitResp.code()}): ${parseErrorBody(newCommitResp.errorBody()?.string())}")
+        }
+        val newCommitSha = newCommitResp.body()?.sha ?: error("New commit SHA kosong.")
+
+        onProgress("Memperbarui branch '$branch'...")
+        val updateResp = api.updateBranchRef(auth, owner, repo, branch, UpdateRefRequest(sha = newCommitSha))
+        if (!updateResp.isSuccessful) {
+            error("Gagal update branch '$branch' (HTTP ${updateResp.code()}): ${parseErrorBody(updateResp.errorBody()?.string())}")
+        }
+        return newCommitSha
+    }
+
+    private fun readAssetBytes(context: Context, assetPath: String): ByteArray {
+        return context.assets.open(assetPath).use { it.readBytes() }
+    }
+
+    private fun parseErrorBody(raw: String?): String {
+        if (raw.isNullOrBlank()) return "Unknown error"
+        return runCatching {
+            val obj = org.json.JSONObject(raw)
+            obj.optString("message").ifBlank { raw.take(140) }
+        }.getOrDefault(raw.take(140))
+    }
+}

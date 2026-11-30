@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Left code bracket '<' in electric sky-blue -->
+    <path
+        android:fillColor="#FF61AFEF"
+        android:pathData="M39,36 L24,54 L39,72 L45,67 L34,54 L45,41 Z" />
+    <!-- Right code bracket '>' in orchid violet -->
+    <path
+        android:fillColor="#FFC678DD"
+        android:pathData="M69,36 L84,54 L69,72 L63,67 L74,54 L63,41 Z" />
+    <!-- Center kinetic play glyph in warm gold -->
+    <path
+        android:fillColor="#FFE5C07B"
+        android:pathData="M49,42 L65,54 L49,66 Z" />
+</vector>
