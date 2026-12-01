@@ -88,6 +88,12 @@ data class UpdateRefRequest(
 )
 
 @JsonClass(generateAdapter = true)
+data class CreateRefRequest(
+    @Json(name = "ref") val ref: String,
+    @Json(name = "sha") val sha: String
+)
+
+@JsonClass(generateAdapter = true)
 data class WorkflowDispatchRequest(
     @Json(name = "ref") val ref: String,
     @Json(name = "inputs") val inputs: Map<String, String>

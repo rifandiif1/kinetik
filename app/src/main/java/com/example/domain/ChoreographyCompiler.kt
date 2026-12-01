@@ -19,12 +19,16 @@ data class PreviewCodeLine(
     val indent: Int,
     val tokens: List<PreviewToken>,
     val isHero: Boolean = false,
-    val exceedsMinimapLimit: Boolean = false
+    val exceedsMinimapLimit: Boolean = false,
+    val badgeText: String? = null,
+    val badgeColor: String = "#ff5370",
+    val squiggleStartCol: Int? = null,
+    val squiggleEndCol: Int? = null
 )
 
 object ChoreographyCompiler {
 
-    private const val MAX_SAFE_COLUMNS = 41
+    private const val MAX_SAFE_COLUMNS = 52
 
     data class CompileInput(
         val songTitle: String,
@@ -70,6 +74,7 @@ object ChoreographyCompiler {
         val liveReplaceSelectStart: Double? = null,
         val liveReplaceAt: Double? = null,
         val badgeText: String? = null,
+        val badgeColor: String = "#ff5370",
         val badgeT: Double? = null,
         val startT: Double,
         val endT: Double
@@ -105,7 +110,11 @@ object ChoreographyCompiler {
                 indent = spec.indent,
                 tokens = spec.tokens.map { PreviewToken(it.text, it.color) },
                 isHero = spec.isHeroLine,
-                exceedsMinimapLimit = totalLen > MAX_SAFE_COLUMNS
+                exceedsMinimapLimit = totalLen > MAX_SAFE_COLUMNS,
+                badgeText = spec.badgeText,
+                badgeColor = spec.badgeColor,
+                squiggleStartCol = spec.squiggleStartChar,
+                squiggleEndCol = spec.squiggleEndChar
             )
         }
     }
@@ -191,18 +200,18 @@ object ChoreographyCompiler {
         sb.appendLine("};")
         sb.appendLine()
 
-        // Full-color One Dark Pro flat syntax palette (ZERO gradients!)
+        // Full-color One Dark Pro flat OLED syntax palette (ZERO gradients — matches viral VS Code look!)
         sb.appendLine("export const PALETTE = {")
         sb.appendLine("  kw: '#c678dd',")
         sb.appendLine("  fn: '#61afef',")
         sb.appendLine("  obj: '#e06c75',")
-        sb.appendLine("  strGold: '#e5c07b',")
+        sb.appendLine("  strGold: '#e5a96c',")
         sb.appendLine("  strGreen: '#98c379',")
         sb.appendLine("  teal: '#56b6c2',")
         sb.appendLine("  orange: '#d19a66',")
         sb.appendLine("  danger: '#ff5370',")
         sb.appendLine("  white: '#e6edf3',")
-        sb.appendLine("  punct: '#8b949e',")
+        sb.appendLine("  punct: '#b8c0cc',")
         sb.appendLine("  brGold: '#e5c07b',")
         sb.appendLine("  brViolet: '#c678dd',")
         sb.appendLine("  brCyan: '#56b6c2',")
@@ -303,7 +312,7 @@ object ChoreographyCompiler {
                 sb.appendLine("    squiggle: { startChar: ${spec.squiggleStartChar}, endChar: ${spec.squiggleEndChar}, tStart: ${fmt(spec.squiggleT)}, color: '#ff5370' },")
             }
             if (!spec.badgeText.isNullOrBlank() && spec.badgeT != null) {
-                sb.appendLine("    badge: { text: '${jsEscape(spec.badgeText)}', tStart: ${fmt(spec.badgeT)}, color: '#ff5370' },")
+                sb.appendLine("    badge: { text: '${jsEscape(spec.badgeText)}', tStart: ${fmt(spec.badgeT)}, color: '${spec.badgeColor}' },")
             }
             sb.appendLine("    tokens: [")
             for (tk in spec.tokens) {
@@ -331,59 +340,58 @@ object ChoreographyCompiler {
 
     private fun buildCodeLineSpecs(input: CompileInput): List<CodeLineSpec> {
         val skin = input.languageSkin
-        val fnName = input.fnName.trim().replace(Regex("[^a-zA-Z0-9_]"), "").ifBlank { "remember" }
+        val fnName = input.fnName.trim().replace(Regex("[^a-zA-Z0-9_]"), "").ifBlank { "theCure" }
         val sortedLyrics = input.lyrics.sortedBy { it.startSec }.ifEmpty {
             listOf(
-                LyricLine(startSec = 0.60, endSec = 3.80, text = "do you think I have forgotten", isHero = true, useAutocomplete = true),
-                LyricLine(startSec = 4.10, endSec = 7.40, text = "about you", isHero = true)
+                LyricLine(startSec = 0.60, endSec = 3.80, text = "It don't matter when I'm coming home to you", isHero = true),
+                LyricLine(startSec = 4.10, endSec = 7.40, text = "To bring me closer to Heaven with you", isHero = true, useSquiggle = true, badgeText = "! resolved: with you")
             )
         }
         val firstT = sortedLyrics.first().startSec
-        val headerEnd = if (firstT >= 0.45) {
-            0.36
+        val headerEnd = if (firstT >= 0.40) {
+            0.32
         } else {
-            min(0.18, max(0.06, firstT - 0.02))
+            min(0.18, max(0.08, firstT))
         }
         val specs = mutableListOf<CodeLineSpec>()
 
-        // Line 01: Function signature
+        // Line 01: Clean function signature matching screenshot (`async function theCure(Love) {`)
         val headerTokens = when (skin) {
             LanguageSkin.RUST -> listOf(
                 CodeTokenSpec("pub ", "kw", 0.00, headerEnd * 0.18),
                 CodeTokenSpec("async ", "kw", headerEnd * 0.18, headerEnd * 0.36),
                 CodeTokenSpec("fn ", "kw", headerEnd * 0.36, headerEnd * 0.50),
                 CodeTokenSpec(fnName, "fn", headerEnd * 0.50, headerEnd * 0.72),
-                CodeTokenSpec("(", "brGold", headerEnd * 0.72, headerEnd * 0.76),
-                CodeTokenSpec("you", "obj", headerEnd * 0.76, headerEnd * 0.88),
-                CodeTokenSpec(") ", "brGold", headerEnd * 0.88, headerEnd * 0.93),
-                CodeTokenSpec("{", "brViolet", headerEnd * 0.93, headerEnd)
+                CodeTokenSpec("(", "punct", headerEnd * 0.72, headerEnd * 0.76),
+                CodeTokenSpec("Love", "obj", headerEnd * 0.76, headerEnd * 0.88),
+                CodeTokenSpec(") ", "punct", headerEnd * 0.88, headerEnd * 0.93),
+                CodeTokenSpec("{", "punct", headerEnd * 0.93, headerEnd)
             )
             LanguageSkin.PYTHON -> listOf(
                 CodeTokenSpec("async ", "kw", 0.00, headerEnd * 0.25),
                 CodeTokenSpec("def ", "kw", headerEnd * 0.25, headerEnd * 0.45),
                 CodeTokenSpec(fnName, "fn", headerEnd * 0.45, headerEnd * 0.72),
-                CodeTokenSpec("(", "brGold", headerEnd * 0.72, headerEnd * 0.76),
-                CodeTokenSpec("you", "obj", headerEnd * 0.76, headerEnd * 0.88),
-                CodeTokenSpec("):", "brGold", headerEnd * 0.88, headerEnd)
+                CodeTokenSpec("(", "punct", headerEnd * 0.72, headerEnd * 0.76),
+                CodeTokenSpec("Love", "obj", headerEnd * 0.76, headerEnd * 0.88),
+                CodeTokenSpec("):", "punct", headerEnd * 0.88, headerEnd)
             )
             LanguageSkin.KOTLIN -> listOf(
                 CodeTokenSpec("suspend ", "kw", 0.00, headerEnd * 0.25),
                 CodeTokenSpec("fun ", "kw", headerEnd * 0.25, headerEnd * 0.45),
                 CodeTokenSpec(fnName, "fn", headerEnd * 0.45, headerEnd * 0.72),
-                CodeTokenSpec("(", "brGold", headerEnd * 0.72, headerEnd * 0.76),
-                CodeTokenSpec("you", "obj", headerEnd * 0.76, headerEnd * 0.88),
-                CodeTokenSpec(") ", "brGold", headerEnd * 0.88, headerEnd * 0.93),
-                CodeTokenSpec("{", "brViolet", headerEnd * 0.93, headerEnd)
+                CodeTokenSpec("(", "punct", headerEnd * 0.72, headerEnd * 0.76),
+                CodeTokenSpec("Love", "obj", headerEnd * 0.76, headerEnd * 0.88),
+                CodeTokenSpec(") ", "punct", headerEnd * 0.88, headerEnd * 0.93),
+                CodeTokenSpec("{", "punct", headerEnd * 0.93, headerEnd)
             )
             else -> listOf(
-                CodeTokenSpec("export ", "kw", 0.00, headerEnd * 0.20),
-                CodeTokenSpec("async ", "kw", headerEnd * 0.20, headerEnd * 0.38),
-                CodeTokenSpec("function ", "kw", headerEnd * 0.38, headerEnd * 0.56),
-                CodeTokenSpec(fnName, "fn", headerEnd * 0.56, headerEnd * 0.74),
-                CodeTokenSpec("(", "brGold", headerEnd * 0.74, headerEnd * 0.78),
-                CodeTokenSpec("you", "obj", headerEnd * 0.78, headerEnd * 0.88),
-                CodeTokenSpec(") ", "brGold", headerEnd * 0.88, headerEnd * 0.93),
-                CodeTokenSpec("{", "brViolet", headerEnd * 0.93, headerEnd)
+                CodeTokenSpec("async ", "kw", 0.00, headerEnd * 0.22),
+                CodeTokenSpec("function ", "kw", headerEnd * 0.22, headerEnd * 0.46),
+                CodeTokenSpec(fnName, "fn", headerEnd * 0.46, headerEnd * 0.70),
+                CodeTokenSpec("(", "punct", headerEnd * 0.70, headerEnd * 0.75),
+                CodeTokenSpec("Love", "obj", headerEnd * 0.75, headerEnd * 0.88),
+                CodeTokenSpec(") ", "punct", headerEnd * 0.88, headerEnd * 0.93),
+                CodeTokenSpec("{", "punct", headerEnd * 0.93, headerEnd)
             )
         }
         specs.add(
@@ -397,161 +405,96 @@ object ChoreographyCompiler {
             )
         )
 
-        val methodVerbs = listOf("sing", "echo", "hold", "whisper", "replay", "feel", "trace", "remember")
         var lineCounter = 2
+        val lastSpokenIdx = sortedLyrics.indexOfLast { !it.isPauseComment }
+        var spokenOrder = 0
 
         sortedLyrics.forEachIndexed { idx, lyric ->
-            val rawText = lyric.text.trim()
-            if (rawText.isBlank()) return@forEachIndexed
+            val prevEnd = specs.lastOrNull()?.endT ?: headerEnd
+            val isFinalSpoken = idx == lastSpokenIdx && !lyric.isPauseComment
+            val synthLines = PoeticCodeSynthesizer.synthesize(
+                lyric = lyric,
+                lineIndex = spokenOrder,
+                isFinalLine = isFinalSpoken,
+                prevLineEndT = prevEnd
+            )
+            if (!lyric.isPauseComment && synthLines.isNotEmpty()) {
+                spokenOrder++
+            }
 
-            // Enforce Production Lesson #4: keep total line <= 41 columns incl. indent (2) + wrapper (~12)
-            // so string chunk max ~25 chars. Split long lyrics gracefully into multiple timed lines!
-            val chunks = splitLyricForMinimap(rawText, maxChunkLen = 24)
-            val totalChars = chunks.sumOf { it.length }.coerceAtLeast(1)
-            val totalDur = max(0.55, lyric.endSec - lyric.startSec)
-            var cursorT = lyric.startSec
+            synthLines.forEachIndexed { subIdx, synth ->
+                val isFirstSub = subIdx == 0
+                val isLastSub = subIdx == synthLines.lastIndex
 
-            chunks.forEachIndexed { chunkIdx, chunk ->
-                val frac = chunk.length.toDouble() / totalChars.toDouble()
-                val segDur = max(0.40, totalDur * frac)
-                val segT0 = cursorT
-                val segT1 = min(lyric.endSec, segT0 + segDur).coerceAtLeast(segT0 + 0.35)
-                cursorT = segT1
-
-                val isFirstChunk = chunkIdx == 0
-                val isLastChunk = chunkIdx == chunks.lastIndex
-                val verb = methodVerbs[(idx + chunkIdx) % methodVerbs.size]
-                val stringColor = when {
-                    lyric.isHero && isLastChunk -> "danger"
-                    lyric.isHero -> "strGold"
-                    (idx + chunkIdx) % 3 == 0 -> "strGold"
-                    (idx + chunkIdx) % 3 == 1 -> "strGreen"
-                    else -> "teal"
+                val mappedTokens = synth.tokens.map { st ->
+                    CodeTokenSpec(
+                        text = st.text,
+                        color = st.color,
+                        t0 = st.t0,
+                        t1 = st.t1,
+                        hero = st.hero,
+                        snapIn = st.snapIn,
+                        italic = st.italic
+                    )
                 }
+
                 val cursorHex = when {
-                    lyric.isHero -> "#ff5370"
-                    (idx + chunkIdx) % 2 == 0 -> "#61afef"
-                    else -> "#e5c07b"
+                    lyric.isPauseComment -> "#5c6370"
+                    lyric.useSquiggle && lyric.badgeColor.equals("#e5c07b", true) -> "#e5c07b"
+                    lyric.isHero || lyric.useSquiggle -> "#ff5370"
+                    spokenOrder % 2 == 0 -> "#61afef"
+                    else -> "#e5a96c"
                 }
 
-                // Anticipate the code prefix (e.g. `await sing(`) slightly BEFORE segT0 so the
-                // actual quoted lyric text begins typing at the exact vocal timestamp `segT0`!
-                val prevEnd = specs.lastOrNull()?.endT ?: headerEnd
-                val idealPrefixDur = if (isFirstChunk) 0.22 else 0.12
-                val prefixStart = max(prevEnd + 0.01, segT0 - idealPrefixDur)
-                val bodyT0 = max(segT0, prefixStart + 0.05)
-                val closeDur = min(0.12, max(0.05, (segT1 - bodyT0) * 0.10))
-                val bodyT1 = (segT1 - closeDur).coerceAtLeast(bodyT0 + 0.18)
-                val prefixSpan = max(0.04, bodyT0 - prefixStart)
+                val methodCol = synth.methodEndCol
+                val useAc = !lyric.isPauseComment &&
+                    isFirstSub &&
+                    lyric.useAutocomplete &&
+                    methodCol != null &&
+                    methodCol in 3..24
+                val acOpen = if (useAc) (synth.startT + 0.08).coerceAtMost(synth.endT - 0.30) else null
+                val acSelect = if (useAc && acOpen != null) acOpen + 0.15 else null
+                val acAccept = if (useAc && acOpen != null) acOpen + 0.30 else null
 
-                val lineTokens = mutableListOf<CodeTokenSpec>()
-                var colBeforeString = 0
-
-                if (isFirstChunk) {
-                    when (skin) {
-                        LanguageSkin.RUST -> {
-                            lineTokens += CodeTokenSpec("let ", "kw", prefixStart, prefixStart + prefixSpan * 0.35)
-                            lineTokens += CodeTokenSpec(verb, "fn", prefixStart + prefixSpan * 0.35, prefixStart + prefixSpan * 0.72)
-                            lineTokens += CodeTokenSpec(" = ", "punct", prefixStart + prefixSpan * 0.72, bodyT0)
-                            colBeforeString = 4 + verb.length + 3
-                        }
-                        LanguageSkin.PYTHON -> {
-                            lineTokens += CodeTokenSpec("await ", "kw", prefixStart, prefixStart + prefixSpan * 0.45)
-                            lineTokens += CodeTokenSpec(verb, "fn", prefixStart + prefixSpan * 0.45, prefixStart + prefixSpan * 0.85)
-                            lineTokens += CodeTokenSpec("(", "brGold", prefixStart + prefixSpan * 0.85, bodyT0)
-                            colBeforeString = 6 + verb.length + 1
-                        }
-                        LanguageSkin.KOTLIN -> {
-                            lineTokens += CodeTokenSpec("emit", "fn", prefixStart, prefixStart + prefixSpan * 0.65)
-                            lineTokens += CodeTokenSpec("(", "brGold", prefixStart + prefixSpan * 0.65, bodyT0)
-                            colBeforeString = 5
-                        }
-                        else -> {
-                            lineTokens += CodeTokenSpec("await ", "kw", prefixStart, prefixStart + prefixSpan * 0.45)
-                            lineTokens += CodeTokenSpec(verb, "fn", prefixStart + prefixSpan * 0.45, prefixStart + prefixSpan * 0.85)
-                            lineTokens += CodeTokenSpec("(", "brGold", prefixStart + prefixSpan * 0.85, bodyT0)
-                            colBeforeString = 6 + verb.length + 1
-                        }
-                    }
-                } else {
-                    lineTokens += CodeTokenSpec("  + ", "punct", prefixStart, bodyT0)
-                    colBeforeString = 4
-                }
-
-                // Quoted string payload (supports Live Replace on first chunk)
-                val quoted = "\"$chunk\""
-                val hasReplace = isFirstChunk && lyric.liveReplaceOld.isNotBlank()
-                val replaceAt = if (hasReplace) (bodyT0 + (bodyT1 - bodyT0) * 0.42) else null
-                val strT0 = replaceAt ?: bodyT0
-
-                lineTokens += CodeTokenSpec(
-                    text = quoted,
-                    color = stringColor,
-                    t0 = strT0,
-                    t1 = bodyT1,
-                    hero = if (lyric.isHero) 1.32 else 0.90,
-                    snapIn = hasReplace || (isFirstChunk && lyric.useAutocomplete)
-                )
-
-                val closer = when {
-                    skin == LanguageSkin.RUST && isFirstChunk -> ";"
-                    skin == LanguageSkin.PYTHON && isFirstChunk -> ")"
-                    skin == LanguageSkin.KOTLIN && isFirstChunk -> ")"
-                    isFirstChunk -> ");"
-                    skin == LanguageSkin.PYTHON -> ""
-                    else -> ";"
-                }
-                if (closer.isNotEmpty()) {
-                    lineTokens += CodeTokenSpec(closer, "brGold", bodyT1, segT1)
-                }
-
-                val useAc = isFirstChunk && lyric.useAutocomplete && colBeforeString <= 24
-                val acOpen = if (useAc) (bodyT0 - 0.34).coerceAtLeast(segT0 + 0.05) else null
-                val acSelect = if (useAc && acOpen != null) acOpen + 0.16 else null
-                val acAccept = if (useAc) bodyT0 else null
-
-                val useSq = isFirstChunk && lyric.useSquiggle
-                val badgeTxt = if (isLastChunk) lyric.badgeText.trim().ifBlank { null } else null
+                val sqStart = synth.stringStartCol
+                val sqEnd = synth.stringEndCol
+                val useSq = !lyric.isPauseComment && isLastSub && lyric.useSquiggle && sqStart != null && sqEnd != null
+                val badgeTxt = if (!lyric.isPauseComment && isLastSub) lyric.badgeText.trim().ifBlank { null } else null
 
                 specs.add(
                     CodeLineSpec(
                         num = String.format(Locale.US, "%02d", lineCounter++),
                         indent = 2,
-                        tokens = lineTokens,
-                        reflection = lyric.isHero || idx % 3 == 0,
+                        tokens = mappedTokens,
+                        reflection = !lyric.isPauseComment && (lyric.isHero || spokenOrder % 3 == 0),
                         cursorColor = cursorHex,
-                        isHeroLine = lyric.isHero,
-                        autocompleteAnchorChar = if (useAc) colBeforeString else null,
-                        autocompleteLabel = if (useAc) chunk.split(' ').firstOrNull()?.take(14) ?: verb else null,
-                        autocompleteSig = if (useAc) "(feel: true)" else null,
+                        isHeroLine = !lyric.isPauseComment && lyric.isHero,
+                        autocompleteAnchorChar = if (useAc) methodCol else null,
+                        autocompleteLabel = if (useAc) synth.methodLabel else null,
+                        autocompleteSig = if (useAc) "(love: true)" else null,
                         autocompleteOpenT = acOpen,
                         autocompleteSelectT = acSelect,
                         autocompleteAcceptT = acAccept,
-                        squiggleStartChar = if (useSq) colBeforeString else null,
-                        squiggleEndChar = if (useSq) colBeforeString + quoted.length else null,
-                        squiggleT = if (useSq) bodyT1 else null,
-                        liveReplaceOld = if (hasReplace) "\"${lyric.liveReplaceOld.trim().take(20)}\"" else null,
-                        liveReplaceColStart = if (hasReplace) colBeforeString else null,
-                        liveReplaceOldStart = if (hasReplace) bodyT0 else null,
-                        liveReplaceOldEnd = if (hasReplace && replaceAt != null) bodyT0 + (replaceAt - bodyT0) * 0.55 else null,
-                        liveReplaceSelectStart = if (hasReplace && replaceAt != null) bodyT0 + (replaceAt - bodyT0) * 0.65 else null,
-                        liveReplaceAt = replaceAt,
+                        squiggleStartChar = if (useSq) sqStart else null,
+                        squiggleEndChar = if (useSq) sqEnd else null,
+                        squiggleT = if (useSq) (synth.endT - 0.14).coerceAtLeast(synth.startT + 0.12) else null,
                         badgeText = badgeTxt,
-                        badgeT = if (badgeTxt != null) segT1 else null,
-                        startT = segT0,
-                        endT = segT1
+                        badgeColor = lyric.badgeColor.ifBlank { "#ff5370" },
+                        badgeT = if (badgeTxt != null) (synth.endT - 0.08).coerceAtLeast(synth.startT + 0.15) else null,
+                        startT = synth.startT,
+                        endT = synth.endT
                     )
                 )
             }
         }
 
-        // Closing brace line (for non-Python skins) or poetic comment outro
-        val closeT0 = (input.durationSec - 1.75).coerceAtLeast((specs.lastOrNull()?.endT ?: 4.0) + 0.25)
-        val closeT1 = (closeT0 + 0.35).coerceAtMost(input.durationSec - 0.35)
+        // Closing brace line matching screenshot line 17 (`}`)
+        val closeT0 = (input.durationSec - 1.40).coerceAtLeast((specs.lastOrNull()?.endT ?: 4.0) + 0.18)
+        val closeT1 = (closeT0 + 0.30).coerceAtMost(max(closeT0 + 0.15, input.durationSec - 0.25))
         val closeToken = if (skin == LanguageSkin.PYTHON) {
             CodeTokenSpec("# end ${fnName}", "comment", closeT0, closeT1, italic = true)
         } else {
-            CodeTokenSpec("}", "brViolet", closeT0, closeT1)
+            CodeTokenSpec("}", "punct", closeT0, closeT1)
         }
         specs.add(
             CodeLineSpec(
@@ -565,32 +508,6 @@ object ChoreographyCompiler {
         )
 
         return specs
-    }
-
-    private fun splitLyricForMinimap(text: String, maxChunkLen: Int): List<String> {
-        if (text.length <= maxChunkLen) return listOf(text)
-        val words = text.split(Regex("\\s+")).filter { it.isNotBlank() }
-        val result = mutableListOf<String>()
-        val current = StringBuilder()
-        for (word in words) {
-            val candidate = if (current.isEmpty()) word else "$current $word"
-            if (candidate.length <= maxChunkLen) {
-                if (current.isNotEmpty()) current.append(' ')
-                current.append(word)
-            } else {
-                if (current.isNotEmpty()) {
-                    result.add(current.toString())
-                    current.clear()
-                }
-                if (word.length > maxChunkLen) {
-                    result.add(word.take(maxChunkLen))
-                } else {
-                    current.append(word)
-                }
-            }
-        }
-        if (current.isNotEmpty()) result.add(current.toString())
-        return result.ifEmpty { listOf(text.take(maxChunkLen)) }
     }
 
     private fun buildImpactTimes(specs: List<CodeLineSpec>, duration: Double): List<Pair<Double, Double>> {

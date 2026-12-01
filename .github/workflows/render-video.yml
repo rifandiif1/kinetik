@@ -91,6 +91,13 @@ jobs:
           cp "$STUDIO_DIR/engine.js" "$WORKDIR/engine.js"
           cp "$STUDIO_DIR/index.html" "$WORKDIR/index.html"
           cp "$STUDIO_DIR/server.mjs" "$WORKDIR/server.mjs"
+
+          if [ ! -d "jobs/$JOB_ID" ]; then
+            echo "Fetching jobs/$JOB_ID from render-jobs branch..."
+            git fetch origin render-jobs --depth=1
+            git checkout FETCH_HEAD -- "jobs/$JOB_ID"
+          fi
+
           cp "jobs/$JOB_ID/choreography.js" "$WORKDIR/choreography.js"
 
           # Copy CascadiaCode font if installed by apt

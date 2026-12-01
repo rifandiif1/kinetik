@@ -76,6 +76,14 @@ interface GitHubApiService {
         @Body body: UpdateRefRequest
     ): Response<GitRefDto>
 
+    @POST("repos/{owner}/{repo}/git/refs")
+    suspend fun createRef(
+        @Header("Authorization") auth: String,
+        @Path("owner") owner: String,
+        @Path("repo") repo: String,
+        @Body body: CreateRefRequest
+    ): Response<GitRefDto>
+
     @POST("repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches")
     suspend fun dispatchWorkflow(
         @Header("Authorization") auth: String,

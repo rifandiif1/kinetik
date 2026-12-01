@@ -27,6 +27,7 @@ import com.example.domain.ChoreographyCompiler
 import com.example.domain.LocalZipExporter
 import com.example.domain.LyricTimestampParser
 import com.example.domain.PreviewCodeLine
+import com.example.ui.components.LocalRenderRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -77,7 +78,8 @@ data class StudioUiState(
     val pendingArtifactDownload: ArtifactItem? = null,
     val pendingExtractedFileSave: ExtractedArtifactEntry? = null,
     val lastSavedVideoUri: String? = null,
-    val lastSavedVideoName: String? = null
+    val lastSavedVideoName: String? = null,
+    val activeLocalRender: LocalRenderRequest? = null
 ) {
     val previewCodeLines: List<PreviewCodeLine>
         get() = ChoreographyCompiler.buildPreviewLines(
@@ -710,6 +712,91 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
             }
+        }
+    }
+
+    fun startLocalAndroidRender() {
+        val s = _uiState.value
+        val media = s.media
+        if (media == null) {
+            _uiState.update { it.copy(errorMessage = "Pilih lagu atau video backsound terlebih dahulu.") }
+            return
+        }
+        if (s.lyrics.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Tempel lirik LRC terlebih dahulu.") }
+            return
+        }
+        stopAudioPlayback()
+        val slug = ChoreographyCompiler.sanitizeSlug(
+            s.songTitle.ifBlank { media.displayName.substringBeforeLast('.') }
+        )
+        val choreographyJs = compileCurrentChoreography()
+        _uiState.update {
+            it.copy(
+                activeLocalRender = LocalRenderRequest(
+                    slug = slug,
+                    songTitle = s.songTitle.ifBlank { "KinetiCode" },
+                    mediaUriString = media.uriString,
+                    durationSec = s.durationSec.coerceAtLeast(3.0),
+                    choreographyJs = choreographyJs,
+                    fps = 30
+                ),
+                errorMessage = null,
+                statusMessage = null
+            )
+        }
+    }
+
+    fun cancelLocalAndroidRender() {
+        _uiState.update {
+            it.copy(
+                activeLocalRender = null,
+                statusMessage = "Render di HP dibatalkan."
+            )
+        }
+    }
+
+    fun onLocalAndroidRenderCompleted(
+        savedGalleryUri: String?,
+        fileName: String,
+        fallbackCachePath: String?,
+        onFallbackSaf: (ExtractedArtifactEntry) -> Unit
+    ) {
+        saveCurrentDraft(status = "RENDERED_ANDROID")
+        if (savedGalleryUri != null) {
+            _uiState.update {
+                it.copy(
+                    activeLocalRender = null,
+                    lastSavedVideoUri = savedGalleryUri,
+                    lastSavedVideoName = fileName,
+                    statusMessage = "Selesai! Video tersimpan di Galeri (Movies/KinetiCode/$fileName)."
+                )
+            }
+        } else if (fallbackCachePath != null) {
+            val entry = ExtractedArtifactEntry(
+                fileName = fileName,
+                sizeBytes = java.io.File(fallbackCachePath).length(),
+                cachePath = fallbackCachePath,
+                isVideo = true
+            )
+            _uiState.update {
+                it.copy(
+                    activeLocalRender = null,
+                    statusMessage = "Render HP selesai! Pilih lokasi simpan MP4."
+                )
+            }
+            onFallbackSaf(entry)
+        } else {
+            _uiState.update { it.copy(activeLocalRender = null) }
+        }
+    }
+
+    fun onLocalAndroidRenderFailed(message: String) {
+        _uiState.update {
+            it.copy(
+                activeLocalRender = null,
+                errorMessage = "Render di HP gagal: $message"
+            )
         }
     }
 

@@ -1,6 +1,7 @@
 package com.example.domain
 
 import com.example.data.model.LyricLine
+import com.example.data.model.LyricWord
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -13,21 +14,37 @@ data class ParsedLrcResult(
     val detectedTitle: String? = null,
     val detectedArtist: String? = null,
     val autoShiftSec: Double = 0.0,
-    val syncModeLabel: String = ""
+    val syncModeLabel: String = "",
+    val isEnhancedLrc: Boolean = false
 )
 
 object LyricTimestampParser {
 
     private val lrcTagRegex = Regex("""\[(\d{1,2}):(\d{2})(?:[.,](\d{1,3}))?\]""")
     private val metaTagRegex = Regex("""^\[(ti|ar|al|by|offset)\s*:\s*([^\]]+)\]$""", RegexOption.IGNORE_CASE)
-    private val inlineWordTagRegex = Regex("""<\d{1,2}:\d{2}(?:[.,]\d{1,3})?>""")
+    private val inlineWordTagRegex = Regex("""<(\d{1,2}):(\d{2})(?:[.,](\d{1,3}))?>""")
     private val rangeRegex = Regex("""^(\d{1,2}:\d{2}(?:[.,]\d{1,3})?|\d+(?:[.,]\d{1,3})?)\s*[-–>→]+\s*(\d{1,2}:\d{2}(?:[.,]\d{1,3})?|\d+(?:[.,]\d{1,3})?)\s*[|:\t ]+\s*(.+)$""")
     private val singleTimeRegex = Regex("""^(\d{1,2}:\d{2}(?:[.,]\d{1,3})?|\d+(?:[.,]\d{1,3})?)\s*[|\t]+\s*(.+)$""")
     private val srtTimeRegex = Regex("""(\d{2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2})[,.](\d{3})""")
 
-    private val emotionalSquiggleKeywords = listOf(
-        "forget", "forgotten", "lost", "gone", "never", "hurt", "sorry", "alone", "cry", "broken",
+    private val negativeEmotionKeywords = listOf(
+        "never", "not", "enough", "poison", "doubt", "forget", "forgotten", "lost", "gone",
+        "hurt", "sorry", "alone", "cry", "broken", "anymore", "far too long", "too long",
+        "don't", "dont", "can't", "cant", "pain", "void", "cure", "toxins",
         "salah", "pergi", "hilang", "lupa", "sakit", "rindu", "sendiri", "luka", "lelah", "kecewa"
+    )
+
+    private val warmEmotionKeywords = listOf(
+        "love", "heaven", "stars", "light", "true", "heart", "strong", "home", "hold", "forever",
+        "cinta", "hati", "cahaya", "bintang", "selamanya", "pulang", "peluk"
+    )
+
+    private data class RawLrcItem(
+        val startSec: Double,
+        val explicitEndSec: Double? = null,
+        val text: String,
+        val words: List<LyricWord> = emptyList(),
+        val isBlankMarker: Boolean = false
     )
 
     fun parseBulk(raw: String, fallbackDurationSec: Double = 36.0): List<LyricLine> {
@@ -40,14 +57,13 @@ object LyricTimestampParser {
     }
 
     /**
-     * Parses LRC / SRT / timed / plain lyrics and automatically aligns them to the uploaded
-     * audio/video clip:
-     * - If the pasted LRC timestamps already fit inside [0 .. clipDurationSec], keeps exact
-     *   timestamps from 00:00 (song start stays anchored at 00:00.00!).
-     * - If the user cut a clip from the middle of a song (e.g. 30s chorus clip) and pasted
-     *   mid-song LRC timestamps (e.g. [01:42.50]..[02:10.00]), automatically rebases to 00:00
-     *   while preserving exact inter-line cadence.
-     * - Automatically assigns tasteful cinematic effects (Hero Zolly, IntelliSense, Squiggle).
+     * Parses Enhanced LRC (`[mm:ss.xx]word <mm:ss.xx>word`), standard LRC, SRT, timed, or plain
+     * lyrics and automatically aligns both line and per-word timestamps to the audio/video clip:
+     * - Recognizes `<mm:ss.xx>` per-word Enhanced LRC tags and preserves exact millisecond start/end per word.
+     * - Recognizes empty timestamp markers like `[02:23.00]` as exact line terminators and breath pauses.
+     * - Keeps timestamps anchored to 00:00 when they already fit inside the uploaded clip.
+     * - Automatically rebases mid-song LRC snippets (e.g. `[02:15.44]..[02:56.89]`) to `00:00`
+     *   when pasted onto a trimmed clip (or when previewed before picking media).
      */
     fun parseAndAutoSync(
         raw: String,
@@ -87,16 +103,25 @@ object LyricTimestampParser {
             )
         }
 
+        val isEnhanced = parsedRaw.any { it.words.isNotEmpty() }
         val sorted = parsedRaw.sortedBy { it.startSec }
-        val firstT0 = sorted.first().startSec
-        val lastT0 = sorted.last().startSec
+        val nonPauseLines = sorted.filterNot { it.isPauseComment }
+        if (nonPauseLines.isEmpty()) {
+            return ParsedLrcResult(emptyList(), detectedTitle, detectedArtist)
+        }
+
+        val firstT0 = nonPauseLines.first().startSec
+        val lastT0 = nonPauseLines.last().startSec
 
         // Determine if timestamps already fit from 00:00 of the uploaded clip,
-        // or if the user pasted a mid-song LRC snippet onto a trimmed clip.
-        val needsMidSongRebase = hasUploadedMedia &&
-            clipDurationSec > 2.0 &&
-            lastT0 >= (clipDurationSec - 0.15) &&
-            firstT0 > 1.0
+        // or if the user pasted a mid-song LRC snippet onto a trimmed clip (or preview before upload).
+        val needsMidSongRebase = when {
+            hasUploadedMedia && clipDurationSec > 2.0 ->
+                lastT0 >= (clipDurationSec - 0.15) && firstT0 > 1.0
+            !hasUploadedMedia ->
+                firstT0 >= 15.0
+            else -> false
+        }
 
         val autoShiftSec = if (needsMidSongRebase) firstT0 else 0.0
         val totalShift = autoShiftSec - userNudgeSec
@@ -104,46 +129,75 @@ object LyricTimestampParser {
         val aligned = sorted.mapNotNull { line ->
             val shiftedStart = round2(line.startSec - totalShift)
             val shiftedEnd = round2(line.endSec - totalShift)
-            if (hasUploadedMedia && clipDurationSec > 2.0 && shiftedStart >= clipDurationSec - 0.18) {
+            if (hasUploadedMedia && clipDurationSec > 2.0 && shiftedStart >= clipDurationSec - 0.15) {
                 return@mapNotNull null
             }
             val safeStart = max(0.0, shiftedStart)
             val maxEnd = if (hasUploadedMedia && clipDurationSec > 2.0) {
-                max(safeStart + 0.40, clipDurationSec - 0.12)
+                max(safeStart + 0.35, clipDurationSec - 0.10)
             } else {
                 shiftedEnd
             }
-            val safeEnd = min(maxEnd, max(safeStart + 0.45, shiftedEnd))
-            line.copy(startSec = round2(safeStart), endSec = round2(safeEnd))
+            val safeEnd = min(maxEnd, max(safeStart + 0.35, shiftedEnd))
+
+            val shiftedWords = line.words.map { w ->
+                val ws = max(safeStart, round2(w.startSec - totalShift)).coerceAtMost(safeEnd - 0.04)
+                val we = max(ws + 0.05, round2(w.endSec - totalShift)).coerceAtMost(safeEnd)
+                w.copy(startSec = round2(ws), endSec = round2(we))
+            }
+
+            line.copy(
+                startSec = round2(safeStart),
+                endSec = round2(safeEnd),
+                words = shiftedWords
+            )
         }.ifEmpty {
-            // Safety fallback if user nudge pushed everything out
-            sorted.take(1).map { it.copy(startSec = 0.20, endSec = max(1.5, min(3.5, clipDurationSec - 0.2))) }
+            nonPauseLines.take(1).map {
+                it.copy(
+                    startSec = 0.20,
+                    endSec = max(1.5, min(3.5, clipDurationSec - 0.2)),
+                    words = emptyList()
+                )
+            }
         }
 
         // Tighten each line's endSec so consecutive lines never overlap each other
         val nonOverlapping = aligned.mapIndexed { idx, line ->
             val nextStart = aligned.getOrNull(idx + 1)?.startSec
-            val clampedEnd = if (nextStart != null && line.endSec > nextStart - 0.08) {
-                max(line.startSec + 0.35, nextStart - 0.08)
+            val clampedEnd = if (nextStart != null && line.endSec > nextStart - 0.06) {
+                max(line.startSec + 0.28, nextStart - 0.06)
             } else {
                 line.endSec
             }
-            line.copy(endSec = round2(clampedEnd))
+            val fixedWords = line.words.mapIndexed { wIdx, w ->
+                val nextWStart = line.words.getOrNull(wIdx + 1)?.startSec ?: clampedEnd
+                val we = min(clampedEnd, max(w.startSec + 0.05, min(w.endSec, nextWStart)))
+                w.copy(
+                    startSec = round2(min(w.startSec, clampedEnd - 0.05).coerceAtLeast(line.startSec)),
+                    endSec = round2(we)
+                )
+            }
+            line.copy(endSec = round2(clampedEnd), words = fixedWords)
         }
 
         val directed = applyAutoDirection(nonOverlapping)
+        val spokenCount = directed.count { !it.isPauseComment }
+        val totalWordTags = directed.sumOf { it.words.size }
 
         val syncLabel = buildString {
+            if (isEnhanced) {
+                append("Enhanced LRC ($totalWordTags kata) · ")
+            }
             if (needsMidSongRebase) {
-                append("Auto-geser dari ${formatTimestamp(firstT0)} → 00:00")
+                append("Auto-geser ${formatTimestamp(firstT0)} → 00:00")
             } else {
-                append("Pas dari 00:00 (awal lagu)")
+                append("Pas dari 00:00")
             }
             if (abs(userNudgeSec) >= 0.05) {
                 val sign = if (userNudgeSec > 0) "+" else ""
                 append(" · Koreksi ${sign}${String.format(Locale.US, "%.1f", userNudgeSec)}s")
             }
-            append(" · ${directed.size} baris")
+            append(" · $spokenCount baris")
         }
 
         return ParsedLrcResult(
@@ -151,7 +205,8 @@ object LyricTimestampParser {
             detectedTitle = detectedTitle,
             detectedArtist = detectedArtist,
             autoShiftSec = autoShiftSec,
-            syncModeLabel = syncLabel
+            syncModeLabel = syncLabel,
+            isEnhancedLrc = isEnhanced
         )
     }
 
@@ -162,45 +217,140 @@ object LyricTimestampParser {
     ): List<LyricLine> {
         val rawLines = text.lines().map { it.trim() }.filter { it.isNotBlank() }
 
-        // 1. Standard / Multi-timestamp / Enhanced LRC ([mm:ss.xx] text)
-        val lrcEntries = mutableListOf<Pair<Double, String>>()
+        // 1. Standard / Multi-timestamp / Enhanced LRC ([mm:ss.xx] text with optional <mm:ss.xx> word tags)
+        val rawItems = mutableListOf<RawLrcItem>()
         for (line in rawLines) {
             if (metaTagRegex.matches(line)) continue
             val matches = lrcTagRegex.findAll(line).toList()
             if (matches.isEmpty()) continue
-            val cleanLyric = line
-                .replace(lrcTagRegex, "")
-                .replace(inlineWordTagRegex, "")
-                .replace(Regex("\\s+"), " ")
-                .trim()
-            if (cleanLyric.isBlank()) continue
-            for (m in matches) {
-                val minVal = m.groupValues[1].toIntOrNull() ?: 0
-                val secVal = m.groupValues[2].toIntOrNull() ?: 0
-                val fracStr = m.groupValues[3]
-                val frac = when (fracStr.length) {
-                    0 -> 0.0
-                    1 -> (fracStr.toIntOrNull() ?: 0) / 10.0
-                    2 -> (fracStr.toIntOrNull() ?: 0) / 100.0
-                    else -> (fracStr.toIntOrNull() ?: 0) / 1000.0
+
+            val lastBracketEnd = matches.last().range.last + 1
+            val payload = line.substring(lastBracketEnd).trim()
+
+            // Blank timestamp marker like `[02:23.00]` — marks end of previous line / breath pause
+            if (payload.isBlank() || payload.replace(inlineWordTagRegex, "").isBlank()) {
+                for (m in matches) {
+                    val sec = matchToSeconds(m, lrcOffsetMs)
+                    rawItems.add(RawLrcItem(startSec = sec, text = "", isBlankMarker = true))
                 }
-                // LRC spec: positive offset shifts lyrics earlier
-                val sec = max(0.0, (minVal * 60.0 + secVal + frac) - (lrcOffsetMs / 1000.0))
-                lrcEntries.add(sec to cleanLyric)
+                continue
+            }
+
+            val hasInlineTags = inlineWordTagRegex.containsMatchIn(payload)
+            for (m in matches) {
+                val lineStart = matchToSeconds(m, lrcOffsetMs)
+                if (hasInlineTags) {
+                    val (words, explicitEnd, cleanText) = parseEnhancedLinePayload(
+                        payload = payload,
+                        lineStartSec = lineStart,
+                        lrcOffsetMs = lrcOffsetMs
+                    )
+                    if (cleanText.isNotBlank()) {
+                        rawItems.add(
+                            RawLrcItem(
+                                startSec = lineStart,
+                                explicitEndSec = explicitEnd,
+                                text = cleanText,
+                                words = words
+                            )
+                        )
+                    }
+                } else {
+                    val cleanLyric = payload.replace(Regex("\\s+"), " ").trim()
+                    if (cleanLyric.isNotBlank()) {
+                        rawItems.add(RawLrcItem(startSec = lineStart, text = cleanLyric))
+                    }
+                }
             }
         }
-        if (lrcEntries.isNotEmpty()) {
-            val sorted = lrcEntries.sortedBy { it.first }
-            val fallbackEnd = max(clipDurationSec, sorted.last().first + 3.2)
-            return sorted.mapIndexed { idx, (start, lyric) ->
-                val nextStart = sorted.getOrNull(idx + 1)?.first ?: fallbackEnd
-                val end = (nextStart - 0.10).coerceIn(start + 0.55, start + 5.2)
-                LyricLine(
-                    startSec = round2(start),
-                    endSec = round2(end),
-                    text = lyric
+
+        if (rawItems.any { !it.isBlankMarker }) {
+            val sorted = rawItems.sortedBy { it.startSec }
+            val result = mutableListOf<LyricLine>()
+
+            for (idx in sorted.indices) {
+                val item = sorted[idx]
+                if (item.isBlankMarker) {
+                    // Insert a subtle `// ...` comment line ONLY when there is a meaningful pause (>= 0.85s)
+                    // before the next lyric line.
+                    val nextSpoken = sorted.drop(idx + 1).firstOrNull { !it.isBlankMarker }
+                    if (result.isNotEmpty() && nextSpoken != null && (nextSpoken.startSec - item.startSec) >= 0.85) {
+                        val pauseEnd = min(nextSpoken.startSec - 0.12, item.startSec + 0.55)
+                        if (pauseEnd > item.startSec + 0.18) {
+                            result.add(
+                                LyricLine(
+                                    startSec = round2(item.startSec),
+                                    endSec = round2(pauseEnd),
+                                    text = "...",
+                                    isPauseComment = true
+                                )
+                            )
+                        }
+                    }
+                    continue
+                }
+
+                // Look ahead to the immediate next timestamp (blank marker OR next lyric line!)
+                val nextItem = sorted.getOrNull(idx + 1)
+                val lastWordStart = item.words.lastOrNull()?.startSec ?: item.startSec
+                val defaultTailEnd = if (item.words.isNotEmpty()) {
+                    lastWordStart + 0.85
+                } else {
+                    max(clipDurationSec, item.startSec + 3.2)
+                }
+
+                val nextBoundary = when {
+                    item.explicitEndSec != null -> item.explicitEndSec
+                    nextItem != null && nextItem.isBlankMarker -> nextItem.startSec
+                    nextItem != null -> nextItem.startSec - 0.08
+                    else -> defaultTailEnd
+                }
+
+                val lineEnd = max(
+                    lastWordStart + 0.25,
+                    min(nextBoundary, max(lastWordStart + 1.45, item.startSec + 6.5))
                 )
+
+                val finalizedWords = if (item.words.isNotEmpty()) {
+                    item.words.mapIndexed { wIdx, w ->
+                        val nextWStart = item.words.getOrNull(wIdx + 1)?.startSec ?: lineEnd
+                        val wEnd = max(w.startSec + 0.06, min(nextWStart, lineEnd))
+                        w.copy(startSec = round2(w.startSec), endSec = round2(wEnd))
+                    }
+                } else {
+                    emptyList()
+                }
+
+                result.add(
+                    LyricLine(
+                        startSec = round2(item.startSec),
+                        endSec = round2(lineEnd),
+                        text = item.text,
+                        words = finalizedWords
+                    )
+                )
+
+                // If there's a big natural instrumental break (>= 1.8s) to the next lyric line (without an explicit blank marker),
+                // add a subtle `// ...` breath comment just like line 08 in the screenshot!
+                if (nextItem != null && !nextItem.isBlankMarker) {
+                    val gap = nextItem.startSec - lineEnd
+                    if (gap >= 1.80) {
+                        val cStart = lineEnd + 0.35
+                        val cEnd = min(nextItem.startSec - 0.20, cStart + 0.55)
+                        if (cEnd > cStart + 0.18) {
+                            result.add(
+                                LyricLine(
+                                    startSec = round2(cStart),
+                                    endSec = round2(cEnd),
+                                    text = "...",
+                                    isPauseComment = true
+                                )
+                            )
+                        }
+                    }
+                }
             }
+            return result
         }
 
         // 2. Explicit range (00:01.20 - 00:04.10 | text) or single timestamp (1.20 | text)
@@ -212,7 +362,7 @@ object LyricTimestampParser {
             if (rm != null) {
                 val t0 = parseTimeToken(rm.groupValues[1]) ?: continue
                 val t1 = parseTimeToken(rm.groupValues[2]) ?: (t0 + 2.6)
-                val lyric = rm.groupValues[3].trim()
+                val lyric = rm.groupValues[3].replace(inlineWordTagRegex, "").trim()
                 if (lyric.isNotBlank()) {
                     explicit.add(
                         LyricLine(
@@ -227,7 +377,7 @@ object LyricTimestampParser {
             val sm = singleTimeRegex.matchEntire(line)
             if (sm != null) {
                 val t0 = parseTimeToken(sm.groupValues[1]) ?: continue
-                val lyric = sm.groupValues[2].trim()
+                val lyric = sm.groupValues[2].replace(inlineWordTagRegex, "").trim()
                 if (lyric.isNotBlank()) singleTimed.add(t0 to lyric)
             }
         }
@@ -264,56 +414,192 @@ object LyricTimestampParser {
     }
 
     /**
-     * Automatically assigns tasteful, anti-slop kinetic effects (HERO Zolly, IntelliSense popup,
-     * and Red Squiggle + Diagnostic Badge) without requiring manual per-line toggles.
+     * Parses Enhanced LRC payload such as:
+     * `'Cause <02:15.70>with <02:15.96>all <02:16.57>these <02:16.93>things <02:17.33>we <02:17.72>do`
+     * Returns (list of timed words, optional trailing explicit end timestamp, clean text).
+     */
+    private fun parseEnhancedLinePayload(
+        payload: String,
+        lineStartSec: Double,
+        lrcOffsetMs: Double
+    ): Triple<List<LyricWord>, Double?, String> {
+        val tagMatches = inlineWordTagRegex.findAll(payload).toList()
+        val rawSegments = mutableListOf<Pair<Double, String>>()
+        var explicitEndSec: Double? = null
+
+        var cursor = 0
+        var currentTime = lineStartSec
+
+        for (tag in tagMatches) {
+            val chunk = payload.substring(cursor, tag.range.first).trim()
+            if (chunk.isNotEmpty()) {
+                rawSegments.add(currentTime to chunk)
+            }
+            currentTime = matchToSeconds(tag, lrcOffsetMs)
+            cursor = tag.range.last + 1
+        }
+
+        val tail = payload.substring(cursor).trim()
+        if (tail.isNotEmpty()) {
+            rawSegments.add(currentTime to tail)
+        } else if (tagMatches.isNotEmpty()) {
+            // Trailing `<mm:ss.xx>` with no text after it acts as the exact end time of the line!
+            explicitEndSec = currentTime
+        }
+
+        // Expand any multi-word chunk between two tags proportionally by character weight
+        val words = mutableListOf<LyricWord>()
+        for (i in rawSegments.indices) {
+            val (segStart, segText) = rawSegments[i]
+            val segEnd = rawSegments.getOrNull(i + 1)?.first
+                ?: explicitEndSec
+                ?: (segStart + max(0.35, segText.length * 0.065))
+
+            val subWords = segText.split(Regex("\\s+")).filter { it.isNotBlank() }
+            if (subWords.size <= 1) {
+                val single = subWords.firstOrNull() ?: continue
+                words.add(
+                    LyricWord(
+                        text = single,
+                        startSec = round2(segStart),
+                        endSec = round2(max(segStart + 0.06, segEnd))
+                    )
+                )
+            } else {
+                val totalChars = subWords.sumOf { max(1, it.length) }.toDouble()
+                val span = max(0.12 * subWords.size, segEnd - segStart)
+                var wCursor = segStart
+                for (sw in subWords) {
+                    val wDur = span * (max(1, sw.length).toDouble() / totalChars)
+                    val wEnd = wCursor + wDur
+                    words.add(
+                        LyricWord(
+                            text = sw,
+                            startSec = round2(wCursor),
+                            endSec = round2(max(wCursor + 0.06, wEnd))
+                        )
+                    )
+                    wCursor = wEnd
+                }
+            }
+        }
+
+        val cleanText = words.joinToString(" ") { it.text }
+        return Triple(words, explicitEndSec, cleanText)
+    }
+
+    private fun matchToSeconds(m: MatchResult, lrcOffsetMs: Double): Double {
+        val minVal = m.groupValues[1].toIntOrNull() ?: 0
+        val secVal = m.groupValues[2].toIntOrNull() ?: 0
+        val fracStr = m.groupValues[3]
+        val frac = when (fracStr.length) {
+            0 -> 0.0
+            1 -> (fracStr.toIntOrNull() ?: 0) / 10.0
+            2 -> (fracStr.toIntOrNull() ?: 0) / 100.0
+            else -> (fracStr.toIntOrNull() ?: 0) / 1000.0
+        }
+        return max(0.0, (minVal * 60.0 + secVal + frac) - (lrcOffsetMs / 1000.0))
+    }
+
+    /**
+     * Automatically assigns tasteful, screenshot-authentic VS Code kinetic effects:
+     * - 1–2 HERO Zolly climax lines
+     * - 1 subtle IntelliSense autocomplete line
+     * - 2–3 contextual squiggle + diagnostic pills (red `! Error:` / `! fatal:` and amber `! signal: high`)
      */
     private fun applyAutoDirection(lines: List<LyricLine>): List<LyricLine> {
-        if (lines.isEmpty()) return lines
-        val n = lines.size
+        val spokenIndices = lines.indices.filter { !lines[it].isPauseComment }
+        if (spokenIndices.isEmpty()) return lines
+        val n = spokenIndices.size
 
-        // 1. Choose 1–2 HERO Zolly climax lines (strongest line around 55%–85% of song)
-        val climaxWindowStart = (n * 0.50).toInt().coerceIn(0, n - 1)
-        val climaxWindowEnd = (n * 0.88).toInt().coerceIn(climaxWindowStart, n - 1)
-        val primaryHeroIdx = (climaxWindowStart..climaxWindowEnd)
-            .maxByOrNull { idx ->
-                val l = lines[idx]
-                val durScore = (l.endSec - l.startSec) * 10.0
-                val punctBonus = if (l.text.endsWith("!") || l.text.endsWith("?")) 8.0 else 0.0
-                durScore + punctBonus + min(18.0, l.text.length * 0.4)
-            } ?: (n / 2)
+        // 1. Primary HERO climax: last spoken line (the `return` climax!) + optional mid-chorus hero
+        val lastSpokenIdx = spokenIndices.last()
+        val midHeroPos = (n * 0.55).toInt().coerceIn(0, max(0, n - 2))
+        val midHeroIdx = if (n >= 5) spokenIndices[midHeroPos] else -1
 
-        val secondaryHeroIdx = if (n >= 7) {
-            val earlyIdx = (n * 0.25).toInt().coerceIn(1, primaryHeroIdx - 1)
-            if (primaryHeroIdx - earlyIdx >= 3) earlyIdx else -1
-        } else -1
+        // 2. Choose 2–3 diagnostic squiggle + badge lines (short enough so badge fits cleanly!)
+        val badgeMap = mutableMapOf<Int, Pair<String, String>>() // idx -> (badgeText, hexColor)
 
-        // 2. Choose 1–2 IntelliSense autocomplete lines (lines with >= 2.0s duration, not hero)
-        val acIndices = lines.indices
-            .filter { it != primaryHeroIdx && it != secondaryHeroIdx && (lines[it].endSec - lines[it].startSec) >= 2.0 }
-            .filterIndexed { order, _ -> order == 0 || (n >= 8 && order == 2) }
-            .take(2)
-            .toSet()
+        // (a) Early/mid red Error pill on first emotional/short-medium line
+        val earlyErrorIdx = spokenIndices
+            .drop(1)
+            .dropLast(1)
+            .firstOrNull { idx ->
+                val txt = lines[idx].text
+                txt.length <= 34 && negativeEmotionKeywords.any { kw -> txt.lowercase(Locale.US).contains(kw) }
+            } ?: spokenIndices.getOrNull((n * 0.30).toInt().coerceIn(0, n - 1))
+            ?.takeIf { it != lastSpokenIdx && lines[it].text.length <= 32 }
 
-        // 3. Choose 1 emotional Red Squiggle + Diagnostic Badge line
-        val squiggleIdx = lines.indices.firstOrNull { idx ->
-            idx != primaryHeroIdx &&
-                idx !in acIndices &&
-                emotionalSquiggleKeywords.any { kw -> lines[idx].text.lowercase(Locale.US).contains(kw) }
-        } ?: if (n >= 5) {
-            (n * 0.40).toInt().coerceIn(1, n - 2).takeIf { it != primaryHeroIdx && it !in acIndices } ?: -1
-        } else -1
+        if (earlyErrorIdx != null) {
+            val snippet = extractDiagnosticPhrase(lines[earlyErrorIdx].text)
+            val prefix = if (lines[earlyErrorIdx].text.contains("not", true) || lines[earlyErrorIdx].text.contains("void", true)) {
+                "! TypeError: "
+            } else {
+                "! Error: "
+            }
+            badgeMap[earlyErrorIdx] = (prefix + snippet).take(24) to "#ff5370"
+        }
+
+        // (b) Mid/late amber warning pill (like `! toxicity: high` in the screenshot!)
+        val amberIdx = spokenIndices
+            .filter { it !in badgeMap && it != lastSpokenIdx && lines[it].text.length <= 34 }
+            .firstOrNull { idx ->
+                val pos = spokenIndices.indexOf(idx)
+                pos >= (n * 0.50).toInt() && (
+                    warmEmotionKeywords.any { kw -> lines[idx].text.lowercase(Locale.US).contains(kw) } ||
+                        negativeEmotionKeywords.any { kw -> lines[idx].text.lowercase(Locale.US).contains(kw) }
+                    )
+            } ?: spokenIndices
+            .filter { it !in badgeMap && it != lastSpokenIdx && lines[it].text.length <= 32 }
+            .getOrNull(max(0, (n * 0.65).toInt().coerceAtMost(n - 2)))
+
+        if (amberIdx != null && n >= 5) {
+            val lower = lines[amberIdx].text.lowercase(Locale.US)
+            val amberLabel = when {
+                lower.contains("poison") || lower.contains("toxic") -> "! toxicity: high"
+                lower.contains("love") || lower.contains("heart") -> "! devotion: max"
+                lower.contains("light") || lower.contains("star") -> "! radiance: high"
+                lower.contains("strong") || lower.contains("true") -> "! signal: locked"
+                else -> "! intensity: high"
+            }
+            badgeMap[amberIdx] = amberLabel to "#e5c07b"
+        }
+
+        // (c) Final `return` climax line gets signature red/crimson diagnostic badge (like `! fatal: never the cure`)
+        if (n >= 3) {
+            val lastText = lines[lastSpokenIdx].text
+            val snippet = extractDiagnosticPhrase(lastText)
+            val isNegative = negativeEmotionKeywords.any { kw -> lastText.lowercase(Locale.US).contains(kw) }
+            val label = if (isNegative) "! fatal: $snippet" else "! resolved: $snippet"
+            badgeMap[lastSpokenIdx] = label.take(26) to "#ff5370"
+        }
+
+        // 3. Choose 1 clean IntelliSense autocomplete line (not badged, >= 2.0s)
+        val acIdx = spokenIndices.firstOrNull { idx ->
+            idx !in badgeMap && idx != lastSpokenIdx && (lines[idx].endSec - lines[idx].startSec) >= 2.0
+        } ?: -1
 
         return lines.mapIndexed { idx, line ->
-            val isHero = idx == primaryHeroIdx || idx == secondaryHeroIdx
-            val useAc = idx in acIndices
-            val useSq = idx == squiggleIdx
+            if (line.isPauseComment) return@mapIndexed line
+            val badge = badgeMap[idx]
+            val isHero = idx == lastSpokenIdx || idx == midHeroIdx
+            val useSq = badge != null
             line.copy(
                 isHero = isHero,
-                useAutocomplete = useAc,
+                useAutocomplete = idx == acIdx,
                 useSquiggle = useSq,
-                badgeText = if (useSq) "WARN: feeling unresolved" else ""
+                badgeText = badge?.first.orEmpty(),
+                badgeColor = badge?.second ?: "#ff5370"
             )
         }
+    }
+
+    private fun extractDiagnosticPhrase(text: String): String {
+        val clean = text.replace(Regex("""[^\w\s'?-]"""), "").trim()
+        val words = clean.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (words.isEmpty()) return "unresolved"
+        val tail = if (words.size >= 2) words.takeLast(2).joinToString(" ") else words.last()
+        return tail.lowercase(Locale.US).take(15).trim()
     }
 
     private fun parseSrt(text: String): List<LyricLine> {
@@ -342,7 +628,23 @@ object LyricTimestampParser {
 
     fun formatToLrc(lines: List<LyricLine>): String {
         return lines.sortedBy { it.startSec }
-            .joinToString("\n") { "[${formatTimestamp(it.startSec)}] ${it.text}" }
+            .joinToString("\n") { line ->
+                if (line.isPauseComment) {
+                    "[${formatTimestamp(line.startSec)}]"
+                } else if (line.words.isNotEmpty()) {
+                    val first = line.words.first()
+                    val rest = line.words.drop(1).joinToString(" ") { w ->
+                        "<${formatTimestamp(w.startSec)}>${w.text}"
+                    }
+                    if (rest.isNotEmpty()) {
+                        "[${formatTimestamp(line.startSec)}]${first.text} $rest"
+                    } else {
+                        "[${formatTimestamp(line.startSec)}]${first.text}"
+                    }
+                } else {
+                    "[${formatTimestamp(line.startSec)}] ${line.text}"
+                }
+            }
     }
 
     fun parseTimeToken(token: String): Double? {
@@ -385,6 +687,21 @@ object LyricTimestampParser {
                     put("useSquiggle", l.useSquiggle)
                     put("liveReplaceOld", l.liveReplaceOld)
                     put("badgeText", l.badgeText)
+                    put("badgeColor", l.badgeColor)
+                    put("isPauseComment", l.isPauseComment)
+                    if (l.words.isNotEmpty()) {
+                        val wArr = JSONArray()
+                        for (w in l.words) {
+                            wArr.put(
+                                JSONObject().apply {
+                                    put("text", w.text)
+                                    put("startSec", w.startSec)
+                                    put("endSec", w.endSec)
+                                }
+                            )
+                        }
+                        put("words", wArr)
+                    }
                 }
             )
         }
@@ -397,16 +714,31 @@ object LyricTimestampParser {
             val arr = JSONArray(json)
             (0 until arr.length()).map { i ->
                 val obj = arr.getJSONObject(i)
+                val wArr = obj.optJSONArray("words")
+                val words = if (wArr != null) {
+                    (0 until wArr.length()).map { j ->
+                        val wo = wArr.getJSONObject(j)
+                        LyricWord(
+                            text = wo.optString("text", ""),
+                            startSec = wo.optDouble("startSec", 0.0),
+                            endSec = wo.optDouble("endSec", 0.5)
+                        )
+                    }.filter { it.text.isNotBlank() }
+                } else emptyList()
+
                 LyricLine(
                     id = obj.optString("id").ifBlank { java.util.UUID.randomUUID().toString() },
                     startSec = obj.optDouble("startSec", 0.0),
                     endSec = obj.optDouble("endSec", 2.0),
                     text = obj.optString("text", ""),
+                    words = words,
                     isHero = obj.optBoolean("isHero", false),
                     useAutocomplete = obj.optBoolean("useAutocomplete", false),
                     useSquiggle = obj.optBoolean("useSquiggle", false),
                     liveReplaceOld = obj.optString("liveReplaceOld", ""),
-                    badgeText = obj.optString("badgeText", "")
+                    badgeText = obj.optString("badgeText", ""),
+                    badgeColor = obj.optString("badgeColor", "#ff5370").ifBlank { "#ff5370" },
+                    isPauseComment = obj.optBoolean("isPauseComment", false)
                 )
             }
         }.getOrDefault(emptyList())

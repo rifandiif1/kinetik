@@ -90,16 +90,25 @@ enum class CameraPreset(
     )
 }
 
+data class LyricWord(
+    val text: String,
+    val startSec: Double,
+    val endSec: Double
+)
+
 data class LyricLine(
     val id: String = UUID.randomUUID().toString(),
     val startSec: Double,
     val endSec: Double,
     val text: String,
+    val words: List<LyricWord> = emptyList(),
     val isHero: Boolean = false,
     val useAutocomplete: Boolean = false,
     val useSquiggle: Boolean = false,
     val liveReplaceOld: String = "",
-    val badgeText: String = ""
+    val badgeText: String = "",
+    val badgeColor: String = "#ff5370",
+    val isPauseComment: Boolean = false
 )
 
 data class MediaFileInfo(

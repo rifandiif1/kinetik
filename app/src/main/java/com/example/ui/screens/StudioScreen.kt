@@ -4,6 +4,7 @@ import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SettingsEthernet
@@ -62,12 +64,18 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.LyricTimestampParser
+import com.example.domain.PreviewCodeLine
 import com.example.ui.StudioUiState
 import com.example.ui.theme.BorderHairline
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -99,7 +107,9 @@ fun StudioScreen(
     onPickLrcFile: () -> Unit,
     onNudgeSync: (Double) -> Unit,
     onResetSync: () -> Unit,
+    onRenderOnAndroid: () -> Unit,
     onDispatchGitHub: () -> Unit,
+    onPlaySavedVideo: (String) -> Unit,
     onOpenGitHubTab: () -> Unit
 ) {
     var showGuideDialog by remember { mutableStateOf(false) }
@@ -107,11 +117,13 @@ fun StudioScreen(
 
     val activeLyric = remember(state.lyrics, state.audioPositionSec) {
         state.lyrics.lastOrNull {
-            state.audioPositionSec >= it.startSec && state.audioPositionSec <= it.endSec + 0.15
+            !it.isPauseComment &&
+                state.audioPositionSec >= it.startSec &&
+                state.audioPositionSec <= it.endSec + 0.15
         }
     }
     val nextLyric = remember(state.lyrics, state.audioPositionSec) {
-        state.lyrics.firstOrNull { it.startSec > state.audioPositionSec }
+        state.lyrics.firstOrNull { !it.isPauseComment && it.startSec > state.audioPositionSec }
     }
 
     val isReadyToRender = state.media != null && state.lyrics.isNotEmpty()
@@ -184,40 +196,45 @@ fun StudioScreen(
                 }
             }
 
-            // ── GitHub Connection Reminder (only shown if not yet connected) ──
-            if (!state.githubConfig.isComplete) {
+            // ── Recently Rendered / Saved Video Quick-Play Banner ──
+            val lastUri = state.lastSavedVideoUri
+            if (!lastUri.isNullOrBlank()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .background(SyntaxAmber.copy(alpha = 0.10f))
-                        .border(1.dp, SyntaxAmber.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .background(SyntaxEmerald.copy(alpha = 0.14f))
+                        .border(1.dp, SyntaxEmerald.copy(alpha = 0.50f), RoundedCornerShape(14.dp))
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            Icons.Filled.SettingsEthernet,
-                            contentDescription = null,
-                            tint = SyntaxAmber,
-                            modifier = Modifier.size(18.dp)
+                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = SyntaxEmerald, modifier = Modifier.size(22.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Video tersimpan di Galeri (Movies/KinetiCode)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = SyntaxEmerald
                         )
                         Text(
-                            text = "Hubungkan GitHub dulu (sekali saja) untuk render otomatis.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextPrimary
+                            text = state.lastSavedVideoName.orEmpty(),
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 11.sp,
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    TextButton(
-                        onClick = onOpenGitHubTab,
-                        modifier = Modifier.testTag("setup_github_banner_button")
+                    Button(
+                        onClick = { onPlaySavedVideo(lastUri) },
+                        colors = ButtonDefaults.buttonColors(containerColor = SyntaxEmerald, contentColor = OledBlack),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("studio_play_saved_video_button")
                     ) {
-                        Text("Setup", color = SyntaxAmber, fontWeight = FontWeight.Bold)
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Putar", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
                 }
             }
@@ -424,7 +441,7 @@ fun StudioScreen(
                     onValueChange = onRawLrcChanged,
                     placeholder = {
                         Text(
-                            text = "[00:01.20] Do you think I have forgotten\n[00:04.60] About you\n[00:08.10] ...",
+                            text = "[02:15.44]'Cause <02:15.70>with <02:15.96>all <02:16.57>these <02:16.93>things\n[02:18.58]It <02:18.83>don't <02:19.11>matter <02:19.79>when...",
                             fontFamily = JetBrainsMonoFamily,
                             fontSize = 12.sp,
                             color = TextMuted
@@ -480,7 +497,7 @@ fun StudioScreen(
                     }
                 } else {
                     Text(
-                        text = "Waktu awal otomatis dihitung dari 00:00 saat lagu mulai. Jika LRC berasal dari tengah lagu (misal [01:42.50]), otomatis dipaskan ke awal potongan lagu.",
+                        text = "Mendukung Enhanced LRC (<mm:ss.xx> per-kata) maupun LRC biasa. Waktu awal otomatis dipaskan ke 00:00 lagu Anda.",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMuted
                     )
@@ -538,14 +555,39 @@ fun StudioScreen(
                             }
 
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = activeLyric?.text ?: (nextLyric?.let { "Berikutnya (${LyricTimestampParser.formatTimestamp(it.startSec)}): ${it.text}" } ?: "Putar untuk cek ketepatan lirik"),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (activeLyric != null) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (activeLyric != null) SyntaxGold else TextMuted,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                if (activeLyric != null && activeLyric.words.isNotEmpty()) {
+                                    val pos = state.audioPositionSec
+                                    val annotated = buildAnnotatedString {
+                                        activeLyric.words.forEachIndexed { idx, w ->
+                                            val isCurrent = pos >= w.startSec && pos <= w.endSec + 0.08
+                                            val isPast = pos > w.endSec + 0.08
+                                            val style = when {
+                                                isCurrent -> SpanStyle(color = SyntaxGold, fontWeight = FontWeight.ExtraBold)
+                                                isPast -> SpanStyle(color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                                                else -> SpanStyle(color = TextMuted, fontWeight = FontWeight.Normal)
+                                            }
+                                            withStyle(style) {
+                                                append(w.text)
+                                                if (idx < activeLyric.words.lastIndex) append(" ")
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = annotated,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                } else {
+                                    Text(
+                                        text = activeLyric?.text ?: (nextLyric?.let { "Berikutnya (${LyricTimestampParser.formatTimestamp(it.startSec)}): ${it.text}" } ?: "Putar untuk cek ketepatan lirik"),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (activeLyric != null) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (activeLyric != null) SyntaxGold else TextMuted,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
 
@@ -608,10 +650,21 @@ fun StudioScreen(
                         }
                     }
                 }
+
+                // Live VS Code Chained-Syntax Preview Card (exact style that will render!)
+                if (state.lyrics.isNotEmpty()) {
+                    val previewLines = remember(state.lyrics, state.fnName, state.fileName, state.durationSec) {
+                        state.previewCodeLines
+                    }
+                    CodePreviewCard(
+                        fileName = state.fileName,
+                        lines = previewLines
+                    )
+                }
             }
 
             // ═══════════════════════════════════════════════════════
-            // STEP 3 — 1 TOMBOL RENDER OTOMATIS
+            // STEP 3 — PILIH RENDER DI HP (CEPAT) ATAU GITHUB ACTIONS
             // ═══════════════════════════════════════════════════════
             Column(
                 modifier = Modifier
@@ -634,41 +687,67 @@ fun StudioScreen(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "Otomatis: VS Code 3D OLED · Full Color · Kamera Beat · TikTok HD 60fps",
+                        text = "Otomatis: VS Code 3D OLED · Full Color · Kamera Sinkron Beat",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
                 }
 
+                // Option 1: Fast On-Device Android GPU Render (No GitHub Wait!)
                 Button(
-                    onClick = onDispatchGitHub,
-                    enabled = !state.isBusy && (if (state.githubConfig.isComplete) isReadyToRender else true),
+                    onClick = onRenderOnAndroid,
+                    enabled = !state.isBusy && state.activeLocalRender == null && isReadyToRender,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (state.githubConfig.isComplete) SyntaxEmerald else SyntaxAmber,
+                        containerColor = SyntaxEmerald,
                         contentColor = OledBlack,
                         disabledContainerColor = SurfaceCard,
                         disabledContentColor = TextMuted
                     ),
                     shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(vertical = 16.dp),
+                    contentPadding = PaddingValues(vertical = 15.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("render_android_local_button")
+                ) {
+                    Icon(Icons.Filled.Memory, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = when {
+                            state.media == null -> "Pilih Lagu / Video Dulu"
+                            state.lyrics.isEmpty() -> "Tempel Lirik LRC Dulu"
+                            else -> "Render Langsung di HP (Cepat)"
+                        },
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
+                    )
+                }
+
+                // Option 2: Cloud Render on GitHub Actions (60fps TikTok HD)
+                OutlinedButton(
+                    onClick = onDispatchGitHub,
+                    enabled = !state.isBusy && state.activeLocalRender == null && (if (state.githubConfig.isComplete) isReadyToRender else true),
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(vertical = 13.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("dispatch_github_button")
                 ) {
                     Icon(
                         imageVector = if (state.githubConfig.isComplete) Icons.Filled.CloudUpload else Icons.Filled.SettingsEthernet,
-                        contentDescription = null
+                        contentDescription = null,
+                        tint = if (state.githubConfig.isComplete) SyntaxBlue else SyntaxAmber,
+                        modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = when {
-                            !state.githubConfig.isComplete -> "Hubungkan GitHub Dulu"
-                            state.media == null -> "Pilih Lagu / Video Dulu"
-                            state.lyrics.isEmpty() -> "Tempel Lirik LRC Dulu"
-                            else -> "Render Video Otomatis"
+                        text = if (state.githubConfig.isComplete) {
+                            "Render Cloud GitHub Actions (60fps TikTok HD)"
+                        } else {
+                            "Setup GitHub Actions (Opsional · Cloud 60fps)"
                         },
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp
+                        color = if (state.githubConfig.isComplete) SyntaxBlue else SyntaxAmber,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp
                     )
                 }
             }
@@ -691,10 +770,9 @@ fun StudioScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    GuideStep("1. Setup GitHub (Sekali Saja)", "Buka tab GitHub → isi Username, Nama Repo, dan PAT (scope repo + workflow) → ketuk Test Koneksi → ketuk Install Skill.")
-                    GuideStep("2. Pilih Lagu / Video Backsound", "Pilih potongan lagu (.mp3/.wav) atau video (.mp4) di tab Buat. Durasi dan judul terdeteksi otomatis.")
-                    GuideStep("3. Tempel Lirik LRC", "Ketuk Tempel LRC (atau pilih file .lrc). Waktu awal otomatis dihitung dari 00:00 saat lagu mulai dan dipaskan ke potongan lagu Anda.")
-                    GuideStep("4. Render & Download Langsung", "Ketuk Render Video Otomatis → pantau di tab Hasil → setelah selesai ketuk Download MP4 Langsung (6x Turbo) agar tersimpan ke Galeri (Movies/KinetiCode).")
+                    GuideStep("1. Pilih Lagu / Video Backsound", "Pilih potongan lagu (.mp3/.wav) atau video (.mp4) di tab Buat. Durasi dan judul terdeteksi otomatis.")
+                    GuideStep("2. Tempel Lirik LRC / Enhanced LRC", "Ketuk Tempel LRC (mendukung Enhanced LRC <mm:ss.xx> per-kata maupun LRC biasa). Lirik otomatis diubah menjadi kode TypeScript bergaya VS Code lengkap dengan error badge dan timing tepat per kata.")
+                    GuideStep("3. Pilih Render di HP atau GitHub", "Ketuk Render Langsung di HP (Cepat) untuk render memakai GPU HP tanpa menunggu GitHub (~30 detik, langsung tersimpan ke Galeri), atau Render Cloud GitHub Actions untuk output 60fps TikTok HD di cloud.")
                 }
             },
             confirmButton = {
@@ -772,6 +850,150 @@ private fun GuideStep(title: String, body: String) {
         Text(text = title, style = MaterialTheme.typography.titleSmall, color = SyntaxBlue)
         Text(text = body, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
     }
+}
+
+@Composable
+private fun CodePreviewCard(
+    fileName: String,
+    lines: List<PreviewCodeLine>
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(OledBlack)
+            .border(1.dp, BorderHairline, RoundedCornerShape(12.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(SyntaxCrimson)
+                )
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(SyntaxGold)
+                )
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(SyntaxEmerald)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = fileName,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 11.sp,
+                    color = TextSecondary
+                )
+            }
+            Text(
+                text = "PREVIEW KODE",
+                fontFamily = JetBrainsMonoFamily,
+                fontSize = 10.sp,
+                color = SyntaxViolet,
+                letterSpacing = 0.8.sp
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            lines.forEach { line ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = line.num,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 10.sp,
+                        color = TextMuted.copy(alpha = 0.65f),
+                        modifier = Modifier.width(18.dp)
+                    )
+
+                    val sq0 = line.squiggleStartCol
+                    val sq1 = line.squiggleEndCol
+                    val codeText = buildAnnotatedString {
+                        if (line.indent > 0) append(" ".repeat(line.indent))
+                        var colCursor = 0
+                        line.tokens.forEach { tk ->
+                            val isUnderSquiggle = sq0 != null && sq1 != null && colCursor >= sq0 && colCursor < sq1
+                            withStyle(
+                                SpanStyle(
+                                    color = previewColorFor(tk.colorKey),
+                                    fontStyle = if (tk.colorKey == "comment") FontStyle.Italic else FontStyle.Normal,
+                                    textDecoration = if (isUnderSquiggle) TextDecoration.Underline else TextDecoration.None
+                                )
+                            ) {
+                                append(tk.text)
+                            }
+                            colCursor += tk.text.length
+                        }
+                    }
+
+                    Text(
+                        text = codeText,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        softWrap = false
+                    )
+
+                    if (!line.badgeText.isNullOrBlank()) {
+                        val badgeAccent = if (line.badgeColor.equals("#e5c07b", ignoreCase = true)) {
+                            SyntaxGold
+                        } else {
+                            SyntaxCrimson
+                        }
+                        Text(
+                            text = line.badgeText,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 9.5.sp,
+                            color = badgeAccent,
+                            softWrap = false,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(badgeAccent.copy(alpha = 0.14f))
+                                .border(1.dp, badgeAccent.copy(alpha = 0.48f), RoundedCornerShape(5.dp))
+                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun previewColorFor(colorKey: String): Color = when (colorKey) {
+    "kw", "brViolet" -> Color(0xFFC678DD)
+    "fn" -> Color(0xFF61AFEF)
+    "obj" -> Color(0xFFE06C75)
+    "strGold" -> Color(0xFFE5A96C)
+    "strGreen" -> Color(0xFF98C379)
+    "teal", "brCyan" -> Color(0xFF56B6C2)
+    "orange", "brGold" -> Color(0xFFE5C07B)
+    "danger" -> Color(0xFFFF5370)
+    "comment" -> Color(0xFF5C6370)
+    "punct" -> Color(0xFFB8C0CC)
+    else -> Color(0xFFE6EDF3)
 }
 
 private fun formatSize(bytes: Long): String {

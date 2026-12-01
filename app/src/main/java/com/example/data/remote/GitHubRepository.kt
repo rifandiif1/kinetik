@@ -35,6 +35,7 @@ class GitHubRepository {
     companion object {
         const val WORKFLOW_FILE = "render-video.yml"
         const val WORKFLOW_PATH = ".github/workflows/render-video.yml"
+        const val RENDER_JOBS_BRANCH = "render-jobs"
         private const val MAX_BLOB_BYTES = 45L * 1024L * 1024L
         private const val MULTI_UPLOAD_THRESHOLD_BYTES = 3 * 1024 * 1024 // Split media > 3 MB for parallel upload
         private const val UPLOAD_CHUNK_BYTES = 2 * 1024 * 1024           // 2 MB per parallel upload part
@@ -188,6 +189,7 @@ class GitHubRepository {
                 config = config,
                 files = files,
                 commitMessage = "feat(render): queue $slug ($jobId)",
+                targetBranchOverride = RENDER_JOBS_BRANCH,
                 onProgress = onProgress
             )
 
@@ -388,24 +390,53 @@ class GitHubRepository {
 
     /**
      * Multi-thread parallel Git blob uploader (4 concurrent HTTP connections) + single atomic Git commit.
+     * Supports committing render jobs to an isolated branch (e.g. `render-jobs`) so `main` stays clean.
      */
     private suspend fun commitFilesAtomicallyParallel(
         config: GitHubConfig,
         files: List<Pair<String, ByteArray>>,
         commitMessage: String,
+        targetBranchOverride: String? = null,
         onProgress: (String) -> Unit
     ): String {
         val auth = authHeader(config.token)
         val owner = config.owner.trim()
         val repo = config.repo.trim()
-        val branch = config.branch.trim().ifBlank { "main" }
+        val baseBranch = config.branch.trim().ifBlank { "main" }
+        val targetBranch = targetBranchOverride?.trim()?.ifBlank { baseBranch } ?: baseBranch
 
-        onProgress("Membaca HEAD branch '$branch'...")
-        val refResp = api.getBranchRef(auth, owner, repo, branch)
-        if (!refResp.isSuccessful) {
-            error("Branch '$branch' tidak ditemukan (HTTP ${refResp.code()}). Pastikan repository tidak kosong (buat minimal 1 README commit).")
+        onProgress("Membaca HEAD branch '$targetBranch'...")
+        val headCommitSha = run {
+            val refResp = api.getBranchRef(auth, owner, repo, targetBranch)
+            if (refResp.isSuccessful) {
+                refResp.body()?.obj?.sha ?: error("SHA commit HEAD tidak valid.")
+            } else if (targetBranch != baseBranch) {
+                onProgress("Membuat branch khusus '$targetBranch' agar '$baseBranch' tetap bersih...")
+                val baseRefResp = api.getBranchRef(auth, owner, repo, baseBranch)
+                if (!baseRefResp.isSuccessful) {
+                    error("Branch '$baseBranch' tidak ditemukan (HTTP ${baseRefResp.code()}). Pastikan repository tidak kosong.")
+                }
+                val baseSha = baseRefResp.body()?.obj?.sha ?: error("SHA commit HEAD '$baseBranch' tidak valid.")
+                val createResp = api.createRef(
+                    auth = auth,
+                    owner = owner,
+                    repo = repo,
+                    body = CreateRefRequest(ref = "refs/heads/$targetBranch", sha = baseSha)
+                )
+                if (createResp.isSuccessful) {
+                    createResp.body()?.obj?.sha ?: baseSha
+                } else {
+                    val retryResp = api.getBranchRef(auth, owner, repo, targetBranch)
+                    if (retryResp.isSuccessful) {
+                        retryResp.body()?.obj?.sha ?: baseSha
+                    } else {
+                        error("Gagal membuat branch '$targetBranch' (HTTP ${createResp.code()}): ${parseErrorBody(createResp.errorBody()?.string())}")
+                    }
+                }
+            } else {
+                error("Branch '$targetBranch' tidak ditemukan (HTTP ${refResp.code()}). Pastikan repository tidak kosong (buat minimal 1 README commit).")
+            }
         }
-        val headCommitSha = refResp.body()?.obj?.sha ?: error("SHA commit HEAD tidak valid.")
 
         val commitResp = api.getCommit(auth, owner, repo, headCommitSha)
         if (!commitResp.isSuccessful) {
@@ -463,10 +494,10 @@ class GitHubRepository {
         }
         val newCommitSha = newCommitResp.body()?.sha ?: error("New commit SHA kosong.")
 
-        onProgress("Memperbarui branch '$branch'...")
-        val updateResp = api.updateBranchRef(auth, owner, repo, branch, UpdateRefRequest(sha = newCommitSha))
+        onProgress("Memperbarui branch '$targetBranch'...")
+        val updateResp = api.updateBranchRef(auth, owner, repo, targetBranch, UpdateRefRequest(sha = newCommitSha))
         if (!updateResp.isSuccessful) {
-            error("Gagal update branch '$branch' (HTTP ${updateResp.code()}): ${parseErrorBody(updateResp.errorBody()?.string())}")
+            error("Gagal update branch '$targetBranch' (HTTP ${updateResp.code()}): ${parseErrorBody(updateResp.errorBody()?.string())}")
         }
         return newCommitSha
     }

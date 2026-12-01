@@ -64,6 +64,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ui.StudioViewModel
+import com.example.ui.components.AndroidLocalRenderDialog
 import com.example.ui.screens.GitHubScreen
 import com.example.ui.screens.RendersScreen
 import com.example.ui.screens.StudioScreen
@@ -294,6 +295,7 @@ private fun KinetiCodeApp(
                                 },
                                 onNudgeSync = vm::nudgeSyncOffset,
                                 onResetSync = vm::resetSyncOffset,
+                                onRenderOnAndroid = vm::startLocalAndroidRender,
                                 onDispatchGitHub = {
                                     if (!state.githubConfig.isComplete) {
                                         navigateTab(ROUTE_GITHUB)
@@ -301,6 +303,15 @@ private fun KinetiCodeApp(
                                         vm.dispatchRenderToGitHubActions(
                                             onDispatched = { navigateTab(ROUTE_RENDERS) }
                                         )
+                                    }
+                                },
+                                onPlaySavedVideo = { uriStr ->
+                                    runCatching {
+                                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                                            setDataAndType(Uri.parse(uriStr), "video/mp4")
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(intent)
                                     }
                                 },
                                 onOpenGitHubTab = { navigateTab(ROUTE_GITHUB) }
@@ -394,6 +405,25 @@ private fun KinetiCodeApp(
                                 )
                             }
                         }
+                    }
+                    // Live On-Device Android GPU Render Dialog
+                    state.activeLocalRender?.let { localReq ->
+                        AndroidLocalRenderDialog(
+                            request = localReq,
+                            onDismissCancelled = vm::cancelLocalAndroidRender,
+                            onCompleted = { savedUri, fileName, fallbackPath ->
+                                vm.onLocalAndroidRenderCompleted(
+                                    savedGalleryUri = savedUri,
+                                    fileName = fileName,
+                                    fallbackCachePath = fallbackPath,
+                                    onFallbackSaf = { entry ->
+                                        vm.prepareExtractedFileSave(entry)
+                                        saveMp4Launcher.launch(entry.fileName)
+                                    }
+                                )
+                            },
+                            onFailed = vm::onLocalAndroidRenderFailed
+                        )
                     }
                 }
             }

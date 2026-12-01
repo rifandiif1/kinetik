@@ -65,12 +65,13 @@ Semua pengaturan (bahasa kode, efek kamera 3D, efek Hero Zolly/IntelliSense/Squi
    - Prefiks kode (`await sing(`) diketik sepersekian detik lebih awal sehingga teks lirik mulai muncul tepat pada milidetik vokal masuk.
 3. Anda bisa menekan tombol **Play** pada panel *Cek Sinkronisasi Lagu* untuk langsung mendengar & melihat baris lirik menyala real-time (tersedia juga tombol tipis `-0.2s / +0.2s` bila ingin koreksi halus).
 
-### Langkah 3 — Render Otomatis & Download MP4 Langsung
-1. Ketuk tombol besar **Render Video Otomatis**.
-2. APK mengunggah backsound dengan metode **Upload 4x Multi-Thread** (file `> 3 MB` otomatis dipecah per 2 MB secara paralel) lalu langsung memicu render di **GitHub Actions** dan berpindah ke tab **Hasil**.
-3. Setelah status berubah menjadi `SELESAI · SUKSES`, ketuk **Download MP4 Langsung (6x Turbo)**:
-   - Mengunduh dengan **6 koneksi HTTP Range paralel** (menampilkan kecepatan `MB/s`).
-   - Video MP4 (`*_vscode_TIKTOK_HD_60FPS.mp4`) otomatis diekstrak, disimpan langsung ke Galeri (`Movies/KinetiCode/`), dan siap diputar lewat tombol **Putar**!
+### Langkah 3 — Pilih Render Langsung di HP (Cepat) atau GitHub Actions
+Anda kini memiliki **2 pilihan render**:
+1. **Render Langsung di HP (Cepat — Tanpa GitHub)**:
+   - Memakai **GPU WebGL2 + Hardware H.264 MediaCodec + MediaMuxer AAC** langsung di HP Anda (engine VS Code 3D OLED yang sama persis, dilengkapi live preview!).
+   - Selesai jauh lebih cepat (~25–45 detik untuk klip 30 detik), otomatis tersimpan ke Galeri (`Movies/KinetiCode/`), dan langsung bisa diputar lewat tombol **Putar**.
+2. **Render Cloud GitHub Actions (60fps TikTok HD)**:
+   - Mengunggah backsound via **Upload 4x Multi-Thread** dan merender di cloud dengan kualitas **60fps TikTok HD Anti-Burik**, lalu bisa langsung diunduh ke Galeri di tab **Hasil** lewat tombol **Download MP4 Langsung (6x Turbo)**.
 
 ---
 
