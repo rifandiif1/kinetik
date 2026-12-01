@@ -174,7 +174,8 @@ class AndroidVideoEncoder(
             videoOnlyFile: File,
             audioResult: ProcessedAudioResult,
             outputFinalMp4: File,
-            durationSec: Double
+            durationSec: Double,
+            startSec: Double = 0.0
         ) {
             if (outputFinalMp4.exists()) outputFinalMp4.delete()
 
@@ -247,15 +248,24 @@ class AndroidVideoEncoder(
                     videoExtractor.advance()
                 }
 
-                // 2. Copy AAC audio frames cleanly aligned from 0 up to video end
+                // 2. Copy AAC audio frames cleanly aligned from startSec (or 0 if pre-transcoded) up to video end
                 if (outAudioTrack >= 0) {
                     audioExtractor.selectTrack(srcAudioTrack)
+                    val trimDirectAac = audioResult.aacFile == null && startSec > 0.01
+                    val startUs = (startSec.coerceAtLeast(0.0) * 1_000_000.0).toLong()
+                    if (trimDirectAac) {
+                        audioExtractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                    }
                     var firstAudioPts = -1L
                     while (true) {
                         buffer.clear()
                         val size = audioExtractor.readSampleData(buffer, 0)
                         if (size < 0) break
                         val rawPts = audioExtractor.sampleTime
+                        if (trimDirectAac && rawPts < startUs - 25_000L) {
+                            audioExtractor.advance()
+                            continue
+                        }
                         if (firstAudioPts < 0) firstAudioPts = rawPts
                         val relPts = (rawPts - firstAudioPts).coerceAtLeast(0L)
                         if (relPts > maxVideoPtsUs + 50_000L) break

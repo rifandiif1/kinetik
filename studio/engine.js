@@ -899,7 +899,7 @@ export async function createTypographyEngine(canvas) {
     {
       const scrollGoal = Math.max(0, activeLine.lineIdx - SCROLL_KEEP_ROW) * LINE_STEP_3D;
       if (f === 0) scrollCur = scrollGoal;
-      const wS = 7.5, zS = 1.0;
+      const wS = 5.6, zS = 1.0;
       scrollVel += (wS * wS * (scrollGoal - scrollCur) - 2 * zS * wS * scrollVel) * dt;
       scrollCur += scrollVel * dt;
       simScroll[f] = scrollCur;
@@ -907,7 +907,7 @@ export async function createTypographyEngine(canvas) {
 
     for (let i = 0; i < parsedLines.length; i++) {
       const targetZ = i === activeLine.lineIdx ? 7.5 : 0.0;
-      const wZ = 9.0, zZ = 0.85;
+      const wZ = 6.8, zZ = 0.94;
       lineZVel[i] += (wZ * wZ * (targetZ - lineZCur[i]) - 2 * zZ * wZ * lineZVel[i]) * dt;
       lineZCur[i] += lineZVel[i] * dt;
       simLineZ[f * parsedLines.length + i] = lineZCur[i];
@@ -934,7 +934,8 @@ export async function createTypographyEngine(canvas) {
     if (f === 0) {
       curX = desCurX; curY = desCurY;
     } else {
-      const wC = 42.0, zC = 0.80;
+      // Critically damped silky caret glide (zero jitter or overshoot!)
+      const wC = 22.0, zC = 0.96;
       vCurX += (wC * wC * (desCurX - curX) - 2 * zC * wC * vCurX) * dt;
       vCurY += (wC * wC * (desCurY - curY) - 2 * zC * wC * vCurY) * dt;
       curX += vCurX * dt;
@@ -977,23 +978,23 @@ export async function createTypographyEngine(canvas) {
     let punchRoll = 0;
     for (const ic of IMPACT_TIMES) {
       const age = t - ic.t;
-      if (age >= 0 && age < 0.75) {
-        impactZoom = Math.max(impactZoom, Math.exp(-age / 0.24) * ic.s * 0.022 * CAMB);
+      if (age >= 0 && age < 0.80) {
+        impactZoom = Math.max(impactZoom, Math.exp(-age / 0.28) * ic.s * 0.015 * CAMB);
       }
       if (age >= 0 && age < 0.36 && ic.s >= 1.15) {
-        const env = Math.exp(-age / 0.10) * (ic.s - 0.85);
-        punchY += Math.sin(age * 28.0) * env * 1.1 * CAMB;
-        punchRoll += Math.cos(age * 24.0) * env * 0.005 * CAMB;
+        const env = Math.exp(-age / 0.12) * (ic.s - 0.85);
+        punchY += Math.sin(age * 16.0) * env * 0.45 * CAMB;
+        punchRoll += Math.cos(age * 14.0) * env * 0.0022 * CAMB;
       }
     }
 
     // Slow silky cinema Steadicam breathing
-    const weaveX = (Math.sin(t * 0.55) * 0.42 + Math.cos(t * 1.05) * 0.16) * CAMB;
-    const weaveY = (Math.cos(t * 0.68) * 0.34 + Math.sin(t * 1.25) * 0.14) * CAMB + punchY;
+    const weaveX = (Math.sin(t * 0.48) * 0.36 + Math.cos(t * 0.90) * 0.14) * CAMB;
+    const weaveY = (Math.cos(t * 0.58) * 0.28 + Math.sin(t * 1.05) * 0.12) * CAMB + punchY;
 
-    const driftYaw = Math.sin(t * 0.34) * 0.032 + Math.cos(t * 0.18) * 0.016;
-    const driftPitch = Math.cos(t * 0.28) * 0.022 + Math.sin(t * 0.15) * 0.012;
-    const effDist = shot.dist * (1.0 - kick * 0.010 * CAMB - vocal * 0.008 - impactZoom);
+    const driftYaw = Math.sin(t * 0.30) * 0.026 + Math.cos(t * 0.16) * 0.014;
+    const driftPitch = Math.cos(t * 0.25) * 0.018 + Math.sin(t * 0.14) * 0.010;
+    const effDist = shot.dist * (1.0 - kick * 0.007 * CAMB - vocal * 0.006 - impactZoom);
 
     const yaw = shot.yaw + driftYaw;
     const pitch = shot.pitch + driftPitch;
@@ -1007,22 +1008,22 @@ export async function createTypographyEngine(canvas) {
       sRoll = shot.roll;
       sFov = shot.fov;
     } else {
-      // v8 Velocity-Adaptive Crisp Steadicam Damper: fast snappy whip response -> silky zero-jerk float!
+      // v11 Silky Critically-Damped Cinema Steadicam Damper: ultra-fluid zero-jerk glide!
       const whipE = shot.whipEnergy || 0;
-      const wT = lerp(9.2, 14.5, whipE), zT = 0.88;
+      const wT = lerp(6.2, 9.8, whipE), zT = 0.95;
       vtX += (wT * wT * (goalTX + weaveX - tX) - 2 * zT * wT * vtX) * dt;
       vtY += (wT * wT * (goalTY + weaveY - tY) - 2 * zT * wT * vtY) * dt;
       vtZ += (wT * wT * (goalTZ - tZ) - 2 * zT * wT * vtZ) * dt;
       tX += vtX * dt; tY += vtY * dt; tZ += vtZ * dt;
 
-      const wE = lerp(8.2, 13.8, whipE), zE = 0.86;
+      const wE = lerp(5.6, 9.0, whipE), zE = 0.95;
       veX += (wE * wE * (goalEX - eX) - 2 * zE * wE * veX) * dt;
       veY += (wE * wE * (goalEY - eY) - 2 * zE * wE * veY) * dt;
       veZ += (wE * wE * (goalEZ - eZ) - 2 * zE * wE * veZ) * dt;
       eX += veX * dt; eY += veY * dt; eZ += veZ * dt;
 
-      // Secondary C2 micro-smoother (tighter than v7 so AE speed-ramp whips stay razor-punchy!)
-      const wS = lerp(14.5, 21.0, whipE);
+      // Secondary C2 micro-smoother for cinema-grade liquid smoothness
+      const wS = lerp(10.5, 15.0, whipE);
       vtX2 += (wS * wS * (tX - tX2) - 2 * wS * vtX2) * dt;
       vtY2 += (wS * wS * (tY - tY2) - 2 * wS * vtY2) * dt;
       vtZ2 += (wS * wS * (tZ - tZ2) - 2 * wS * vtZ2) * dt;
@@ -1033,14 +1034,14 @@ export async function createTypographyEngine(canvas) {
       veZ2 += (wS * wS * (eZ - eZ2) - 2 * wS * veZ2) * dt;
       eX2 += veX2 * dt; eY2 += veY2 * dt; eZ2 += veZ2 * dt;
 
-      const bankRoll = clamp(-vtX2 * 0.00068, -0.17, 0.17);
-      const goalRoll = shot.roll + bankRoll + punchRoll + Math.sin(t * 0.62) * 0.018;
-      const wR = lerp(7.2, 11.5, whipE), zR = 0.86;
+      const bankRoll = clamp(-vtX2 * 0.00048, -0.12, 0.12);
+      const goalRoll = shot.roll + bankRoll + punchRoll + Math.sin(t * 0.52) * 0.014;
+      const wR = lerp(5.5, 8.8, whipE), zR = 0.94;
       vRoll += (wR * wR * (goalRoll - sRoll) - 2 * zR * wR * vRoll) * dt;
       sRoll += vRoll * dt;
 
-      // Dynamic Vertigo Dolly-Zoom FOV spring!
-      const wF = 9.5, zF = 0.88;
+      // Dynamic Vertigo Dolly-Zoom FOV spring
+      const wF = 6.8, zF = 0.95;
       vFov += (wF * wF * (shot.fov - sFov) - 2 * zF * wF * vFov) * dt;
       sFov += vFov * dt;
     }
@@ -1688,12 +1689,12 @@ export async function createTypographyEngine(canvas) {
       }
 
       let dy = 0, scale = 1.0, alpha = 1.0;
-      if (age < 0.14) {
-        const p = age / 0.14;
-        const env = Math.exp(-10.5 * p);
-        dy = 17.0 * env * Math.cos(12.5 * p);
-        scale = 1.0 + (chObj.snapIn ? 0.16 : 0.10) * env;
-        alpha = clamp(age / 0.024);
+      if (age < 0.18) {
+        const p = age / 0.18;
+        const ease = 1.0 - Math.pow(1.0 - p, 3.0);
+        dy = (1.0 - ease) * 8.5;
+        scale = 1.0 + (1.0 - ease) * (chObj.snapIn ? 0.08 : 0.045);
+        alpha = smoothstep(0.0, 0.075, age);
       }
 
       c.save();
@@ -1705,9 +1706,9 @@ export async function createTypographyEngine(canvas) {
       c.fillStyle = chObj.colorHex;
       c.fillText(chObj.ch, -charAdvPx * 0.5, 34);
 
-      // Tactile OLED keystroke phosphor flash-in (brief crisp white snap on landing, zero gradients!)
-      if (age < 0.085) {
-        const flashA = Math.pow(1.0 - age / 0.085, 2.0) * 0.42 * alpha;
+      // Silky soft OLED keystroke phosphor bloom on character glide-in
+      if (age < 0.11) {
+        const flashA = Math.pow(1.0 - age / 0.11, 2.2) * 0.30 * alpha;
         c.globalAlpha = flashA;
         c.fillStyle = '#ffffff';
         c.fillText(chObj.ch, -charAdvPx * 0.5, 34);

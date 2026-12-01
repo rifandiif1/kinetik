@@ -182,18 +182,18 @@ internal object PoeticCodeSynthesizer {
             return builder.build(words.first().startSec, words.last().endSec)
         }
 
-        // Pattern 2: Arrow-function clause (e.g. `it.dontMatter(when => im.coming("home to you"));`)
-        val arrowClause = if (n >= 6 && !isFinalLine && !hasBadge) findArrowClauseSplit(words) else null
-        if (arrowClause != null) {
-            val (connectorIdx, connectorCount) = arrowClause
+        // Pattern 2: Clean chained clause call without arrow `=>` (e.g. `it.dontMatter.when(im.coming("home to you"));`)
+        val nestedClause = if (n >= 6 && !isFinalLine && !hasBadge) findClauseSplit(words) else null
+        if (nestedClause != null) {
+            val (connectorIdx, connectorCount) = nestedClause
             val leftWords = words.subList(0, connectorIdx)
-            val paramWords = words.subList(connectorIdx, connectorIdx + connectorCount)
+            val connectorWords = words.subList(connectorIdx, connectorIdx + connectorCount)
             val rightWords = words.subList(connectorIdx + connectorCount, n)
 
-            emitDotChain(builder, leftWords, endsWithMethod = true)
-            builder.emitGlue("(", "punct", paramWords.first().startSec)
-            builder.emitCamelSegment(paramWords, color = "obj", isMethod = false)
-            builder.emitGlue(" => ", "kw", rightWords.first().startSec)
+            emitDotChain(builder, leftWords, endsWithMethod = false)
+            builder.emitGlue(".", "punct", connectorWords.first().startSec)
+            builder.emitCamelSegment(connectorWords, color = "fn", isMethod = true)
+            builder.emitGlue("(", "punct", rightWords.first().startSec)
 
             if (rightWords.size <= 2) {
                 builder.emitCamelSegment(rightWords, color = "fn", isMethod = false)
@@ -341,7 +341,7 @@ internal object PoeticCodeSynthesizer {
         }
     }
 
-    private fun findArrowClauseSplit(words: List<LyricWord>): Pair<Int, Int>? {
+    private fun findClauseSplit(words: List<LyricWord>): Pair<Int, Int>? {
         val n = words.size
         val minIdx = 2
         val maxIdx = n - 2
@@ -353,7 +353,7 @@ internal object PoeticCodeSynthesizer {
                 return i to 1
             }
         }
-        // 2. Check two-word connector `just to` -> `justTo =>`
+        // 2. Check two-word connector `just to` -> `.justTo(...)`
         for (i in minIdx..(maxIdx - 1)) {
             if (cleanIdent(words[i].text) == "just" && cleanIdent(words[i + 1].text) == "to") {
                 return i to 2
@@ -402,7 +402,7 @@ internal object PoeticCodeSynthesizer {
 
     private fun findNaturalSplitIndex(words: List<LyricWord>): Int {
         val mid = words.size / 2
-        val clause = findArrowClauseSplit(words)
+        val clause = findClauseSplit(words)
         if (clause != null && clause.first in 3..(words.size - 3)) {
             return clause.first
         }
@@ -461,15 +461,15 @@ internal object PoeticCodeSynthesizer {
         fun emitRaw(text: String, color: String, t0: Double, t1: Double, hero: Double = 0.0) {
             if (text.isEmpty()) return
             val safeT0 = max(0.0, t0)
-            val safeT1 = max(safeT0 + 0.03, t1)
-            tokens.add(SynthesizedToken(text = text, color = color, t0 = safeT0, t1 = safeT1, hero = hero))
+            val safeT1 = max(safeT0 + 0.04, t1)
+            tokens.add(SynthesizedToken(text = text, color = color, t0 = safeT0, t1 = safeT1, hero = hero, snapIn = false))
             currentCol += text.length
             lastT = max(lastT, safeT1)
         }
 
         fun emitGlue(text: String, color: String, beforeT: Double) {
             val t1 = max(lastT + 0.02, beforeT)
-            val t0 = max(lastT - 0.01, t1 - 0.04).coerceAtLeast(0.0)
+            val t0 = max(lastT - 0.015, t1 - 0.055).coerceAtLeast(0.0)
             emitRaw(text, color, t0, t1)
         }
 
@@ -479,7 +479,7 @@ internal object PoeticCodeSynthesizer {
                 val piece = toCamelPiece(w.text, capitalizeFirst = idx > 0)
                 labelBuilder.append(piece)
                 val t0 = max(0.0, w.startSec)
-                val t1 = max(t0 + 0.05, w.endSec)
+                val t1 = max(t0 + 0.08, w.endSec)
                 emitRaw(
                     text = piece,
                     color = color,
@@ -499,7 +499,7 @@ internal object PoeticCodeSynthesizer {
             stringStartCol = currentCol
             val firstStart = words.first().startSec
             val openT1 = max(lastT + 0.01, firstStart)
-            val openT0 = max(0.0, openT1 - 0.03)
+            val openT0 = max(0.0, openT1 - 0.045)
             emitRaw("\"", "strGold", openT0, openT1)
 
             val heroBoost = if (isHero) 1.32 else 0.92
@@ -507,7 +507,7 @@ internal object PoeticCodeSynthesizer {
                 val cleanWord = w.text.replace("\"", "").trim()
                 val piece = if (idx < words.lastIndex) "$cleanWord " else cleanWord
                 val t0 = max(0.0, w.startSec)
-                val t1 = max(t0 + 0.06, w.endSec)
+                val t1 = max(t0 + 0.09, w.endSec)
                 emitRaw(
                     text = piece,
                     color = "strGold",
@@ -518,15 +518,15 @@ internal object PoeticCodeSynthesizer {
             }
 
             val lastEnd = words.last().endSec
-            val closeQuoteT0 = max(lastT - 0.03, lastEnd - 0.04).coerceAtLeast(0.0)
-            val closeQuoteT1 = max(closeQuoteT0 + 0.03, lastEnd)
+            val closeQuoteT0 = max(lastT - 0.035, lastEnd - 0.05).coerceAtLeast(0.0)
+            val closeQuoteT1 = max(closeQuoteT0 + 0.04, lastEnd)
             emitRaw("\"", "strGold", closeQuoteT0, closeQuoteT1)
             stringEndCol = currentCol
         }
 
         fun emitClose(text: String, endSec: Double) {
-            val t0 = max(lastT - 0.02, endSec - 0.05).coerceAtLeast(0.0)
-            val t1 = max(t0 + 0.04, endSec)
+            val t0 = max(lastT - 0.025, endSec - 0.06).coerceAtLeast(0.0)
+            val t1 = max(t0 + 0.05, endSec)
             emitRaw(text, "punct", t0, t1)
         }
 

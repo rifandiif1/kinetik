@@ -28,12 +28,14 @@ import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SettingsEthernet
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material3.AlertDialog
@@ -47,6 +49,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -74,6 +77,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.ChoreographyCompiler
 import com.example.domain.LyricTimestampParser
 import com.example.domain.PreviewCodeLine
 import com.example.ui.StudioUiState
@@ -102,6 +106,12 @@ fun StudioScreen(
     onPickAudio: () -> Unit,
     onTogglePlay: () -> Unit,
     onSeekAudio: (Double) -> Unit,
+    onArtistNameChanged: (String) -> Unit,
+    onSongTitleChanged: (String) -> Unit,
+    onTrimRangeChanged: (Double, Double) -> Unit,
+    onSetTrimStartHere: () -> Unit,
+    onSetTrimEndHere: () -> Unit,
+    onResetTrim: () -> Unit,
     onRawLrcChanged: (String) -> Unit,
     onClearRawLrc: () -> Unit,
     onPickLrcFile: () -> Unit,
@@ -115,15 +125,17 @@ fun StudioScreen(
     var showGuideDialog by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
 
-    val activeLyric = remember(state.lyrics, state.audioPositionSec) {
+    val clipPosSec = (state.audioPositionSec - state.startSec).coerceIn(0.0, state.durationSec.coerceAtLeast(1.0))
+
+    val activeLyric = remember(state.lyrics, clipPosSec) {
         state.lyrics.lastOrNull {
             !it.isPauseComment &&
-                state.audioPositionSec >= it.startSec &&
-                state.audioPositionSec <= it.endSec + 0.15
+                clipPosSec >= it.startSec &&
+                clipPosSec <= it.endSec + 0.15
         }
     }
-    val nextLyric = remember(state.lyrics, state.audioPositionSec) {
-        state.lyrics.firstOrNull { !it.isPauseComment && it.startSec > state.audioPositionSec }
+    val nextLyric = remember(state.lyrics, clipPosSec) {
+        state.lyrics.firstOrNull { !it.isPauseComment && it.startSec > clipPosSec }
     }
 
     val isReadyToRender = state.media != null && state.lyrics.isNotEmpty()
@@ -362,13 +374,206 @@ fun StudioScreen(
                             )
                         }
                     }
+
+                    // ── Potong Lagu / Video (Audio/Video Trim) ──
+                    val totalDur = media.durationSec.coerceAtLeast(3.0)
+                    if (totalDur > 3.5) {
+                        val trimStartF = state.startSec.toFloat().coerceIn(0f, (totalDur - 3.0).toFloat().coerceAtLeast(0f))
+                        val trimEndF = state.trimEndSec.toFloat().coerceIn((trimStartF + 3f).coerceAtMost(totalDur.toFloat()), totalDur.toFloat())
+                        val isTrimmed = state.startSec > 0.1 || state.trimEndSec < totalDur - 0.1
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(OledBlack)
+                                .border(
+                                    1.dp,
+                                    if (isTrimmed) SyntaxGold.copy(alpha = 0.45f) else BorderHairline,
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.ContentCut,
+                                        contentDescription = null,
+                                        tint = SyntaxGold,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "POTONG AUDIO / VIDEO",
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SyntaxGold,
+                                        letterSpacing = 0.8.sp
+                                    )
+                                }
+                                Text(
+                                    text = "${LyricTimestampParser.formatTimestamp(state.startSec)} – ${LyricTimestampParser.formatTimestamp(state.trimEndSec)} (${String.format(Locale.US, "%.1f", state.durationSec)}s)",
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontSize = 10.5.sp,
+                                    color = SyntaxEmerald
+                                )
+                            }
+
+                            RangeSlider(
+                                value = trimStartF..trimEndF,
+                                onValueChange = { range ->
+                                    onTrimRangeChanged(range.start.toDouble(), range.endInclusive.toDouble())
+                                },
+                                valueRange = 0f..totalDur.toFloat(),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = SyntaxGold,
+                                    activeTrackColor = SyntaxGold,
+                                    inactiveTrackColor = BorderHairline
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("media_trim_range_slider")
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(
+                                    onClick = onSetTrimStartHere,
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("set_trim_start_button")
+                                ) {
+                                    Text("Set Awal", fontSize = 11.sp, color = SyntaxGold, maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = onSetTrimEndHere,
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("set_trim_end_button")
+                                ) {
+                                    Text("Set Akhir", fontSize = 11.sp, color = SyntaxGold, maxLines = 1)
+                                }
+                                TextButton(
+                                    onClick = onResetTrim,
+                                    enabled = isTrimmed,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.testTag("reset_trim_button")
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Refresh,
+                                        contentDescription = "Reset potongan",
+                                        tint = if (isTrimmed) SyntaxBlue else TextMuted,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(Modifier.width(3.dp))
+                                    Text(
+                                        "Penuh",
+                                        fontSize = 11.sp,
+                                        color = if (isTrimmed) SyntaxBlue else TextMuted
+                                    )
+                                }
+                            }
+                        }
+                    }
                 } else {
                     Text(
-                        text = "Upload potongan lagu (.mp3/.wav) atau video (.mp4) untuk backsound. Durasi & judul terdeteksi otomatis.",
+                        text = "Upload lagu (.mp3/.wav) atau video (.mp4) untuk backsound. Bisa langsung dipotong sesuai durasi yang diinginkan.",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMuted
                     )
                 }
+
+                // ── Form Penyanyi & Judul Lagu -> `async function penyanyi(JudulLagu) {` ──
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = state.artistName,
+                        onValueChange = onArtistNameChanged,
+                        label = { Text("Penyanyi", fontSize = 12.sp) },
+                        placeholder = {
+                            Text("Avenged Sevenfold", fontSize = 12.sp, color = TextMuted)
+                        },
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 13.sp, color = TextPrimary),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = SyntaxBlue,
+                            unfocusedBorderColor = BorderHairline,
+                            focusedContainerColor = OledBlack,
+                            unfocusedContainerColor = OledBlack,
+                            cursorColor = SyntaxBlue,
+                            focusedLabelColor = SyntaxBlue,
+                            unfocusedLabelColor = TextSecondary
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("artist_name_input")
+                    )
+
+                    OutlinedTextField(
+                        value = state.songTitle,
+                        onValueChange = onSongTitleChanged,
+                        label = { Text("Judul Lagu", fontSize = 12.sp) },
+                        placeholder = {
+                            Text("Dear God", fontSize = 12.sp, color = TextMuted)
+                        },
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 13.sp, color = TextPrimary),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = SyntaxViolet,
+                            unfocusedBorderColor = BorderHairline,
+                            focusedContainerColor = OledBlack,
+                            unfocusedContainerColor = OledBlack,
+                            cursorColor = SyntaxViolet,
+                            focusedLabelColor = SyntaxViolet,
+                            unfocusedLabelColor = TextSecondary
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("song_title_input")
+                    )
+                }
+
+                val previewArtistIdent = ChoreographyCompiler.toCamelIdentifier(
+                    raw = state.artistName.ifBlank { state.fnName },
+                    fallback = "artist"
+                )
+                val previewTitleIdent = ChoreographyCompiler.toPascalIdentifier(
+                    raw = state.songTitle.takeIf { !it.equals("UNTITLED", ignoreCase = true) }.orEmpty(),
+                    fallback = "Love"
+                )
+                Text(
+                    text = buildAnnotatedString {
+                        withStyle(SpanStyle(color = TextMuted)) { append("Header: ") }
+                        withStyle(SpanStyle(color = Color(0xFFC678DD))) { append("async function ") }
+                        withStyle(SpanStyle(color = Color(0xFF61AFEF), fontWeight = FontWeight.SemiBold)) { append(previewArtistIdent) }
+                        withStyle(SpanStyle(color = Color(0xFFB8C0CC))) { append("(") }
+                        withStyle(SpanStyle(color = Color(0xFFE06C75), fontWeight = FontWeight.SemiBold)) { append(previewTitleIdent) }
+                        withStyle(SpanStyle(color = Color(0xFFB8C0CC))) { append(") {") }
+                    },
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
             // ═══════════════════════════════════════════════════════
@@ -527,7 +732,7 @@ fun StudioScreen(
                                 letterSpacing = 1.sp
                             )
                             Text(
-                                text = "${LyricTimestampParser.formatTimestamp(state.audioPositionSec)} / ${LyricTimestampParser.formatTimestamp(state.durationSec)}",
+                                text = "${LyricTimestampParser.formatTimestamp(clipPosSec)} / ${LyricTimestampParser.formatTimestamp(state.durationSec)}",
                                 fontFamily = JetBrainsMonoFamily,
                                 fontSize = 11.sp,
                                 color = TextSecondary
@@ -556,7 +761,7 @@ fun StudioScreen(
 
                             Column(modifier = Modifier.weight(1f)) {
                                 if (activeLyric != null && activeLyric.words.isNotEmpty()) {
-                                    val pos = state.audioPositionSec
+                                    val pos = clipPosSec
                                     val annotated = buildAnnotatedString {
                                         activeLyric.words.forEachIndexed { idx, w ->
                                             val isCurrent = pos >= w.startSec && pos <= w.endSec + 0.08
@@ -592,8 +797,8 @@ fun StudioScreen(
                         }
 
                         Slider(
-                            value = state.audioPositionSec.toFloat().coerceIn(0f, state.durationSec.toFloat().coerceAtLeast(1f)),
-                            onValueChange = { onSeekAudio(it.toDouble()) },
+                            value = clipPosSec.toFloat().coerceIn(0f, state.durationSec.toFloat().coerceAtLeast(1f)),
+                            onValueChange = { onSeekAudio(state.startSec + it.toDouble()) },
                             valueRange = 0f..state.durationSec.toFloat().coerceAtLeast(1f),
                             colors = SliderDefaults.colors(
                                 thumbColor = SyntaxBlue,
@@ -653,7 +858,14 @@ fun StudioScreen(
 
                 // Live VS Code Chained-Syntax Preview Card (exact style that will render!)
                 if (state.lyrics.isNotEmpty()) {
-                    val previewLines = remember(state.lyrics, state.fnName, state.fileName, state.durationSec) {
+                    val previewLines = remember(
+                        state.lyrics,
+                        state.artistName,
+                        state.songTitle,
+                        state.fnName,
+                        state.fileName,
+                        state.durationSec
+                    ) {
                         state.previewCodeLines
                     }
                     CodePreviewCard(

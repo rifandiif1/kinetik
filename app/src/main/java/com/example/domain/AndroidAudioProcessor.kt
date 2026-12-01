@@ -49,8 +49,10 @@ object AndroidAudioProcessor {
         mediaUri: Uri,
         durationSec: Double,
         cacheDir: File,
+        startSec: Double = 0.0,
         onProgress: (String) -> Unit
     ): ProcessedAudioResult = withContext(Dispatchers.IO) {
+        val safeStartSec = startSec.coerceAtLeast(0.0)
         val safeDur = durationSec.coerceAtLeast(3.0)
         val extractor = MediaExtractor()
         try {
@@ -95,6 +97,9 @@ object AndroidAudioProcessor {
             )
 
             extractor.selectTrack(audioTrackIndex)
+            if (safeStartSec > 0.01) {
+                extractor.seekTo((safeStartSec * 1_000_000.0).toLong(), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            }
             val outAacFile = if (alreadyAac) null else File(cacheDir, "local_audio_aac.m4a").apply {
                 if (exists()) delete()
             }
@@ -106,6 +111,7 @@ object AndroidAudioProcessor {
                     inputMime = inputMime,
                     sampleRate = sampleRate,
                     channelCount = channelCount,
+                    startSec = safeStartSec,
                     durationSec = safeDur,
                     outAacFile = outAacFile
                 )
@@ -144,6 +150,7 @@ object AndroidAudioProcessor {
         inputMime: String,
         sampleRate: Int,
         channelCount: Int,
+        startSec: Double,
         durationSec: Double,
         outAacFile: File?
     ): Triple<String, Double, Double> {
@@ -167,7 +174,8 @@ object AndroidAudioProcessor {
         var hpPrevIn = 0.0
         var hpPrevOut = 0.0
 
-        val maxDurationUs = (durationSec * 1_000_000.0).toLong() + 250_000L
+        val startUs = (startSec.coerceAtLeast(0.0) * 1_000_000.0).toLong()
+        val maxDurationUs = startUs + (durationSec * 1_000_000.0).toLong() + 250_000L
 
         try {
             decoder.configure(inputFormat, null, null, 0)
@@ -264,55 +272,64 @@ object AndroidAudioProcessor {
                             val pcmBytes = ByteArray(decInfo.size)
                             outBuf.get(pcmBytes)
 
-                            // 1. Accumulate 120Hz audio envelopes
+                            // 1. Accumulate 120Hz audio envelopes (aligned relative to startSec)
                             val shortBuf = ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
                             val sampleFrames = shortBuf.remaining() / actualChannels
-                            val bassAlpha = (2.0 * PI * 150.0 / actualSampleRate).coerceIn(0.005, 0.25)
-                            val baseTimeSec = decInfo.presentationTimeUs / 1_000_000.0
+                            val pcmEndTimeUs = decInfo.presentationTimeUs + (sampleFrames * 1_000_000L) / actualSampleRate
+                            if (pcmEndTimeUs >= startUs) {
+                                val bassAlpha = (2.0 * PI * 150.0 / actualSampleRate).coerceIn(0.005, 0.25)
+                                val baseTimeSec = (decInfo.presentationTimeUs / 1_000_000.0) - startSec
 
-                            // Stride by 4 samples for blazing fast envelope analysis
-                            val stride = max(1, actualSampleRate / 12000)
-                            var s = 0
-                            while (s < sampleFrames) {
-                                var mono = 0.0
-                                for (ch in 0 until actualChannels) {
-                                    mono += shortBuf.get(s * actualChannels + ch) / 32768.0
-                                }
-                                mono /= actualChannels
-
-                                lpBass += bassAlpha * (mono - lpBass)
-                                val hp = 0.94 * (hpPrevOut + mono - hpPrevIn)
-                                hpPrevIn = mono
-                                hpPrevOut = hp
-
-                                val tSec = baseTimeSec + (s.toDouble() / actualSampleRate)
-                                val envIdx = (tSec * ENVELOPE_FPS).toInt()
-                                if (envIdx in 0 until totalFrames) {
-                                    sumFull[envIdx] += mono * mono
-                                    sumBass[envIdx] += lpBass * lpBass
-                                    sumVocal[envIdx] += hp * hp
-                                    countPerFrame[envIdx]++
-                                }
-                                s += stride
-                            }
-
-                            // 2. Feed PCM to AAC encoder if transcoding is needed
-                            val enc = encoder
-                            if (enc != null) {
-                                var offset = 0
-                                while (offset < pcmBytes.size && coroutineContext.isActive) {
-                                    val encInIdx = enc.dequeueInputBuffer(TIMEOUT_US)
-                                    if (encInIdx >= 0) {
-                                        val encInBuf = enc.getInputBuffer(encInIdx)!!
-                                        encInBuf.clear()
-                                        val toCopy = min(encInBuf.remaining(), pcmBytes.size - offset)
-                                        encInBuf.put(pcmBytes, offset, toCopy)
-                                        val ptsUs = (totalPcmSamplesEncoded * 1_000_000L) / actualSampleRate
-                                        enc.queueInputBuffer(encInIdx, 0, toCopy, ptsUs, 0)
-                                        totalPcmSamplesEncoded += toCopy / (2 * actualChannels)
-                                        offset += toCopy
+                                // Stride by 4 samples for blazing fast envelope analysis
+                                val stride = max(1, actualSampleRate / 12000)
+                                var s = 0
+                                while (s < sampleFrames) {
+                                    var mono = 0.0
+                                    for (ch in 0 until actualChannels) {
+                                        mono += shortBuf.get(s * actualChannels + ch) / 32768.0
                                     }
-                                    drainAudioEncoder(eos = false)
+                                    mono /= actualChannels
+
+                                    lpBass += bassAlpha * (mono - lpBass)
+                                    val hp = 0.94 * (hpPrevOut + mono - hpPrevIn)
+                                    hpPrevIn = mono
+                                    hpPrevOut = hp
+
+                                    val tSec = baseTimeSec + (s.toDouble() / actualSampleRate)
+                                    val envIdx = (tSec * ENVELOPE_FPS).toInt()
+                                    if (envIdx in 0 until totalFrames) {
+                                        sumFull[envIdx] += mono * mono
+                                        sumBass[envIdx] += lpBass * lpBass
+                                        sumVocal[envIdx] += hp * hp
+                                        countPerFrame[envIdx]++
+                                    }
+                                    s += stride
+                                }
+
+                                // 2. Feed trimmed PCM (from startUs onward) to AAC encoder if transcoding is needed
+                                val enc = encoder
+                                if (enc != null) {
+                                    val bytesPerFrame = 2 * actualChannels
+                                    val skipFrames = if (decInfo.presentationTimeUs < startUs) {
+                                        (((startUs - decInfo.presentationTimeUs) * actualSampleRate) / 1_000_000L)
+                                            .toInt()
+                                            .coerceIn(0, sampleFrames)
+                                    } else 0
+                                    var offset = (skipFrames * bytesPerFrame).coerceAtMost(pcmBytes.size)
+                                    while (offset < pcmBytes.size && coroutineContext.isActive) {
+                                        val encInIdx = enc.dequeueInputBuffer(TIMEOUT_US)
+                                        if (encInIdx >= 0) {
+                                            val encInBuf = enc.getInputBuffer(encInIdx)!!
+                                            encInBuf.clear()
+                                            val toCopy = min(encInBuf.remaining(), pcmBytes.size - offset)
+                                            encInBuf.put(pcmBytes, offset, toCopy)
+                                            val ptsUs = (totalPcmSamplesEncoded * 1_000_000L) / actualSampleRate
+                                            enc.queueInputBuffer(encInIdx, 0, toCopy, ptsUs, 0)
+                                            totalPcmSamplesEncoded += toCopy / bytesPerFrame
+                                            offset += toCopy
+                                        }
+                                        drainAudioEncoder(eos = false)
+                                    }
                                 }
                             }
                         }

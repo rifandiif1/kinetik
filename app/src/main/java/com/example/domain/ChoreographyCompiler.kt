@@ -88,17 +88,39 @@ object ChoreographyCompiler {
     }
 
     fun defaultFileName(songTitle: String, skin: LanguageSkin): String {
-        val camel = songTitle
+        val camel = toCamelIdentifier(songTitle, fallback = "midnight")
+        return "$camel.${skin.extension}"
+    }
+
+    fun toCamelIdentifier(raw: String, fallback: String): String {
+        val parts = raw.trim()
             .split(Regex("[^a-zA-Z0-9]+"))
             .filter { it.isNotBlank() }
-            .mapIndexed { index, part ->
-                val lower = part.lowercase(Locale.US)
-                if (index == 0) lower else lower.replaceFirstChar { it.uppercaseChar() }
-            }
-            .joinToString("")
-            .ifBlank { "midnight" }
-            .take(18)
-        return "$camel.${skin.extension}"
+        if (parts.isEmpty()) return fallback
+        val joined = parts.mapIndexed { index, part ->
+            val lower = part.lowercase(Locale.US)
+            if (index == 0) lower else lower.replaceFirstChar { it.uppercaseChar() }
+        }.joinToString("").take(22)
+        return when {
+            joined.isBlank() -> fallback
+            joined.first().isDigit() -> "_$joined"
+            else -> joined
+        }
+    }
+
+    fun toPascalIdentifier(raw: String, fallback: String): String {
+        val parts = raw.trim()
+            .split(Regex("[^a-zA-Z0-9]+"))
+            .filter { it.isNotBlank() }
+        if (parts.isEmpty()) return fallback
+        val joined = parts.joinToString("") { part ->
+            part.lowercase(Locale.US).replaceFirstChar { it.uppercaseChar() }
+        }.take(22)
+        return when {
+            joined.isBlank() -> fallback
+            joined.first().isDigit() -> "_$joined"
+            else -> joined
+        }
     }
 
     fun buildPreviewLines(input: CompileInput): List<PreviewCodeLine> {
@@ -133,9 +155,10 @@ object ChoreographyCompiler {
         val slug = sanitizeSlug(input.songTitle)
         val fileTitle = input.fileName.trim().ifBlank { defaultFileName(input.songTitle, input.languageSkin) }
         val brandTab = "${slug.take(14)}.${input.languageSkin.extension}"
-        val fnName = input.fnName.trim()
-            .replace(Regex("[^a-zA-Z0-9_]"), "")
-            .ifBlank { "remember" }
+        val fnName = toCamelIdentifier(
+            raw = input.artistName.ifBlank { input.fnName },
+            fallback = "artist"
+        )
         val artist = input.artistName.trim().ifBlank { brand }
         val skin = input.languageSkin
         val look = input.lookConfig
@@ -340,7 +363,14 @@ object ChoreographyCompiler {
 
     private fun buildCodeLineSpecs(input: CompileInput): List<CodeLineSpec> {
         val skin = input.languageSkin
-        val fnName = input.fnName.trim().replace(Regex("[^a-zA-Z0-9_]"), "").ifBlank { "theCure" }
+        val artistIdent = toCamelIdentifier(
+            raw = input.artistName.ifBlank { input.fnName },
+            fallback = "artist"
+        )
+        val songParamIdent = toPascalIdentifier(
+            raw = input.songTitle.takeIf { !it.equals("UNTITLED", ignoreCase = true) }.orEmpty(),
+            fallback = "Love"
+        )
         val sortedLyrics = input.lyrics.sortedBy { it.startSec }.ifEmpty {
             listOf(
                 LyricLine(startSec = 0.60, endSec = 3.80, text = "It don't matter when I'm coming home to you", isHero = true),
@@ -348,48 +378,48 @@ object ChoreographyCompiler {
             )
         }
         val firstT = sortedLyrics.first().startSec
-        val headerEnd = if (firstT >= 0.40) {
-            0.32
+        val headerEnd = if (firstT >= 0.45) {
+            0.38
         } else {
-            min(0.18, max(0.08, firstT))
+            min(0.22, max(0.10, firstT))
         }
         val specs = mutableListOf<CodeLineSpec>()
 
-        // Line 01: Clean function signature matching screenshot (`async function theCure(Love) {`)
+        // Line 01: `async function <penyanyi>(<JudulLagu>) {`
         val headerTokens = when (skin) {
             LanguageSkin.RUST -> listOf(
                 CodeTokenSpec("pub ", "kw", 0.00, headerEnd * 0.18),
                 CodeTokenSpec("async ", "kw", headerEnd * 0.18, headerEnd * 0.36),
                 CodeTokenSpec("fn ", "kw", headerEnd * 0.36, headerEnd * 0.50),
-                CodeTokenSpec(fnName, "fn", headerEnd * 0.50, headerEnd * 0.72),
+                CodeTokenSpec(artistIdent, "fn", headerEnd * 0.50, headerEnd * 0.72),
                 CodeTokenSpec("(", "punct", headerEnd * 0.72, headerEnd * 0.76),
-                CodeTokenSpec("Love", "obj", headerEnd * 0.76, headerEnd * 0.88),
+                CodeTokenSpec(songParamIdent, "obj", headerEnd * 0.76, headerEnd * 0.88),
                 CodeTokenSpec(") ", "punct", headerEnd * 0.88, headerEnd * 0.93),
                 CodeTokenSpec("{", "punct", headerEnd * 0.93, headerEnd)
             )
             LanguageSkin.PYTHON -> listOf(
                 CodeTokenSpec("async ", "kw", 0.00, headerEnd * 0.25),
                 CodeTokenSpec("def ", "kw", headerEnd * 0.25, headerEnd * 0.45),
-                CodeTokenSpec(fnName, "fn", headerEnd * 0.45, headerEnd * 0.72),
+                CodeTokenSpec(artistIdent, "fn", headerEnd * 0.45, headerEnd * 0.72),
                 CodeTokenSpec("(", "punct", headerEnd * 0.72, headerEnd * 0.76),
-                CodeTokenSpec("Love", "obj", headerEnd * 0.76, headerEnd * 0.88),
+                CodeTokenSpec(songParamIdent, "obj", headerEnd * 0.76, headerEnd * 0.88),
                 CodeTokenSpec("):", "punct", headerEnd * 0.88, headerEnd)
             )
             LanguageSkin.KOTLIN -> listOf(
                 CodeTokenSpec("suspend ", "kw", 0.00, headerEnd * 0.25),
                 CodeTokenSpec("fun ", "kw", headerEnd * 0.25, headerEnd * 0.45),
-                CodeTokenSpec(fnName, "fn", headerEnd * 0.45, headerEnd * 0.72),
+                CodeTokenSpec(artistIdent, "fn", headerEnd * 0.45, headerEnd * 0.72),
                 CodeTokenSpec("(", "punct", headerEnd * 0.72, headerEnd * 0.76),
-                CodeTokenSpec("Love", "obj", headerEnd * 0.76, headerEnd * 0.88),
+                CodeTokenSpec(songParamIdent, "obj", headerEnd * 0.76, headerEnd * 0.88),
                 CodeTokenSpec(") ", "punct", headerEnd * 0.88, headerEnd * 0.93),
                 CodeTokenSpec("{", "punct", headerEnd * 0.93, headerEnd)
             )
             else -> listOf(
                 CodeTokenSpec("async ", "kw", 0.00, headerEnd * 0.22),
                 CodeTokenSpec("function ", "kw", headerEnd * 0.22, headerEnd * 0.46),
-                CodeTokenSpec(fnName, "fn", headerEnd * 0.46, headerEnd * 0.70),
+                CodeTokenSpec(artistIdent, "fn", headerEnd * 0.46, headerEnd * 0.70),
                 CodeTokenSpec("(", "punct", headerEnd * 0.70, headerEnd * 0.75),
-                CodeTokenSpec("Love", "obj", headerEnd * 0.75, headerEnd * 0.88),
+                CodeTokenSpec(songParamIdent, "obj", headerEnd * 0.75, headerEnd * 0.88),
                 CodeTokenSpec(") ", "punct", headerEnd * 0.88, headerEnd * 0.93),
                 CodeTokenSpec("{", "punct", headerEnd * 0.93, headerEnd)
             )
@@ -406,7 +436,14 @@ object ChoreographyCompiler {
         )
 
         var lineCounter = 2
+        val totalSpokenCount = sortedLyrics.count { !it.isPauseComment }
         val lastSpokenIdx = sortedLyrics.indexOfLast { !it.isPauseComment }
+        val watermarkAfterSpoken = when {
+            totalSpokenCount >= 6 -> (totalSpokenCount * 0.35).roundToInt().coerceIn(2, 4)
+            totalSpokenCount >= 2 -> 1
+            else -> 1
+        }
+        var watermarkInserted = false
         var spokenOrder = 0
 
         sortedLyrics.forEachIndexed { idx, lyric ->
@@ -471,7 +508,7 @@ object ChoreographyCompiler {
                         isHeroLine = !lyric.isPauseComment && lyric.isHero,
                         autocompleteAnchorChar = if (useAc) methodCol else null,
                         autocompleteLabel = if (useAc) synth.methodLabel else null,
-                        autocompleteSig = if (useAc) "(love: true)" else null,
+                        autocompleteSig = if (useAc) "($songParamIdent: true)" else null,
                         autocompleteOpenT = acOpen,
                         autocompleteSelectT = acSelect,
                         autocompleteAcceptT = acAccept,
@@ -486,13 +523,42 @@ object ChoreographyCompiler {
                     )
                 )
             }
+
+            // Slip inline watermark comment `// ig:@rifandifp` right between lyric lines (matching screenshot line 06!)
+            if (!watermarkInserted && !lyric.isPauseComment && spokenOrder == watermarkAfterSpoken) {
+                val curEnd = specs.lastOrNull()?.endT ?: lyric.endSec
+                val nextStart = sortedLyrics.getOrNull(idx + 1)?.startSec ?: (curEnd + 0.55)
+                val gap = nextStart - curEnd
+                val wmT0 = if (gap >= 0.30) curEnd + 0.06 else max(curEnd - 0.12, lyric.startSec + 0.15)
+                val wmT1 = if (gap >= 0.30) min(nextStart - 0.06, wmT0 + 0.32) else (wmT0 + 0.20)
+                val wmPrefix = if (skin == LanguageSkin.PYTHON) "# " else "// "
+                specs.add(
+                    CodeLineSpec(
+                        num = String.format(Locale.US, "%02d", lineCounter++),
+                        indent = 2,
+                        tokens = listOf(
+                            CodeTokenSpec(
+                                text = "${wmPrefix}ig:@rifandifp",
+                                color = "comment",
+                                t0 = max(0.0, wmT0),
+                                t1 = max(wmT0 + 0.16, wmT1),
+                                italic = true
+                            )
+                        ),
+                        cursorColor = "#5c6370",
+                        startT = max(0.0, wmT0),
+                        endT = max(wmT0 + 0.16, wmT1)
+                    )
+                )
+                watermarkInserted = true
+            }
         }
 
         // Closing brace line matching screenshot line 17 (`}`)
         val closeT0 = (input.durationSec - 1.40).coerceAtLeast((specs.lastOrNull()?.endT ?: 4.0) + 0.18)
         val closeT1 = (closeT0 + 0.30).coerceAtMost(max(closeT0 + 0.15, input.durationSec - 0.25))
         val closeToken = if (skin == LanguageSkin.PYTHON) {
-            CodeTokenSpec("# end ${fnName}", "comment", closeT0, closeT1, italic = true)
+            CodeTokenSpec("# end $artistIdent", "comment", closeT0, closeT1, italic = true)
         } else {
             CodeTokenSpec("}", "punct", closeT0, closeT1)
         }
@@ -555,76 +621,76 @@ object ChoreographyCompiler {
         val d = { base: Double -> (base * pull).roundToInt() }
 
         val shots = mutableListOf<Pair<Double, String>>()
-        // Act I: Dramatic high-tilt wide monitor opening -> snapOut dive
+        // Act I: Silky wide-angle curved monitor glide-in (no jarring whip)
         shots.add(
-            0.00 to "{ t: 0.00, dist: ${d(790.0)}, yaw: 0.50, pitch: -0.22, roll: 0.14, fov: 46, trackX: 0.25, panBiasX: -24, panBiasY: 22, curve: 'snapOut' }"
+            0.00 to "{ t: 0.00, dist: ${d(720.0)}, yaw: 0.34, pitch: -0.14, roll: 0.08, fov: 44, trackX: 0.35, panBiasX: -16, panBiasY: 14, curve: 'float' }"
         )
 
         val bodyLines = specs.drop(1).dropLast(1)
         var lastT = 0.0
-        var sign = -1.0
 
         bodyLines.forEachIndexed { idx, spec ->
-            val t = spec.startT.coerceAtLeast(lastT + 0.42)
-            if (t >= duration - 2.2) return@forEachIndexed
+            // Skip tiny comment lines from forcing sudden camera cuts
+            val isCommentOnly = spec.tokens.size == 1 && spec.tokens[0].color == "comment"
+            if (isCommentOnly) return@forEachIndexed
 
-            // Midpoint wide flyover slam-out at ~50% through the song
+            val t = spec.startT.coerceAtLeast(lastT + 0.55)
+            if (t >= duration - 2.0) return@forEachIndexed
+
+            // Smooth sinusoidal cinema arc instead of abrupt +/- flips on every single line
+            val phase = idx * 0.85
+            val smoothYaw = kotlin.math.sin(phase) * (if (bold) 0.28 else 0.22)
+            val smoothPitch = kotlin.math.cos(phase * 0.7) * 0.09
+            val smoothRoll = kotlin.math.sin(phase) * (if (bold) 0.065 else 0.05)
+
+            // Gentle midpoint breathing pull at ~50% through the lyrics
             if (idx == bodyLines.size / 2 && bodyLines.size >= 4) {
-                val flyDist = if (bold) d(560.0) else d(610.0)
+                val flyDist = if (bold) d(500.0) else d(540.0)
                 shots.add(
-                    t to "{ t: ${fmt(t)}, dist: $flyDist, yaw: ${fmt(0.38 * sign)}, pitch: 0.24, roll: ${fmt(0.11 * sign)}, fov: 45, trackX: 0.35, panBiasX: -12, panBiasY: 8, curve: 'snapOut' }"
+                    t to "{ t: ${fmt(t)}, dist: $flyDist, yaw: ${fmt(smoothYaw)}, pitch: 0.14, roll: ${fmt(smoothRoll)}, fov: 43, trackX: 0.50, panBiasX: -8, panBiasY: 4, curve: 'float' }"
                 )
                 lastT = t
-                sign = -sign
                 return@forEachIndexed
             }
 
             if (spec.isHeroLine) {
-                // Hitchcock Vertigo Dolly-Zoom ('zolly') setup + macro peak!
-                val baseDist = if (bold) 232.0 else 268.0
-                val yaw = (if (bold) 0.44 else 0.32) * sign
-                val roll = (if (bold) 0.12 else 0.08) * sign
+                // Smooth cinematic Dolly-Zoom ('zolly') glide into climax
+                val baseDist = if (bold) 258.0 else 285.0
                 shots.add(
-                    t to "{ t: ${fmt(t)}, dist: ${d(baseDist + 85.0)}, yaw: ${fmt(yaw)}, pitch: -0.13, roll: ${fmt(roll)}, fov: 36, trackX: 0.92, panBiasX: -6, panBiasY: 0, curve: 'zolly' }"
+                    t to "{ t: ${fmt(t)}, dist: ${d(baseDist + 65.0)}, yaw: ${fmt(smoothYaw)}, pitch: -0.08, roll: ${fmt(smoothRoll)}, fov: 38, trackX: 0.88, panBiasX: -4, panBiasY: 0, curve: 'zolly' }"
                 )
-                val peakT = min(spec.endT, t + max(0.55, (spec.endT - t) * 0.68))
-                if (peakT - t >= 0.40 && peakT < duration - 1.9) {
+                val peakT = min(spec.endT, t + max(0.65, (spec.endT - t) * 0.68))
+                if (peakT - t >= 0.45 && peakT < duration - 1.8) {
                     shots.add(
-                        peakT to "{ t: ${fmt(peakT)}, dist: ${d(baseDist)}, yaw: ${fmt(yaw * 0.78)}, pitch: 0.09, roll: ${fmt(roll * 0.85)}, fov: 49, trackX: 0.96, panBiasX: 8, panBiasY: 0, curve: 'whip' }"
+                        peakT to "{ t: ${fmt(peakT)}, dist: ${d(baseDist)}, yaw: ${fmt(smoothYaw * 0.80)}, pitch: 0.05, roll: ${fmt(smoothRoll * 0.75)}, fov: 45, trackX: 0.92, panBiasX: 4, panBiasY: 0, curve: 'float' }"
                     )
                     lastT = peakT
                 } else {
                     lastT = t
                 }
             } else if (spec.autocompleteAnchorChar != null) {
-                // Slightly wider context so 3D IntelliSense popup is 100% unclipped
                 shots.add(
-                    t to "{ t: ${fmt(t)}, dist: ${d(415.0)}, yaw: ${fmt(0.30 * sign)}, pitch: 0.11, roll: ${fmt(0.08 * sign)}, fov: 41, trackX: 0.82, panBiasX: 12, panBiasY: -8, curve: 'float' }"
+                    t to "{ t: ${fmt(t)}, dist: ${d(400.0)}, yaw: ${fmt(smoothYaw)}, pitch: 0.08, roll: ${fmt(smoothRoll)}, fov: 41, trackX: 0.82, panBiasX: 10, panBiasY: -6, curve: 'float' }"
                 )
                 lastT = t
             } else {
-                val baseDist = if (bold) (255.0 + (idx % 3) * 24.0) else (295.0 + (idx % 3) * 28.0)
-                val yaw = (if (bold) 0.46 else 0.30) * sign
-                val pitch = if (idx % 2 == 0) 0.14 else -0.14
-                val roll = (if (bold) 0.12 else 0.07) * sign
-                val curve = if (bold || idx % 2 == 0) "whip" else "float"
+                val baseDist = (if (bold) 288.0 else 312.0) + (idx % 3) * 18.0
                 shots.add(
-                    t to "{ t: ${fmt(t)}, dist: ${d(baseDist)}, yaw: ${fmt(yaw)}, pitch: ${fmt(pitch)}, roll: ${fmt(roll)}, fov: 40, trackX: 0.90, panBiasX: 6, panBiasY: 0, curve: '$curve' }"
+                    t to "{ t: ${fmt(t)}, dist: ${d(baseDist)}, yaw: ${fmt(smoothYaw)}, pitch: ${fmt(smoothPitch)}, roll: ${fmt(smoothRoll)}, fov: 40, trackX: 0.88, panBiasX: 4, panBiasY: 0, curve: 'float' }"
                 )
                 lastT = t
             }
-            sign = -sign
         }
 
-        // Poetic wide pull-back outro (ensuring >= 0.45s gap from last shot)
-        val outroT = max(lastT + 0.55, duration - 1.65).coerceAtMost(duration - 0.30)
-        if (outroT > lastT + 0.32) {
+        // Poetic silky wide pull-back outro
+        val outroT = max(lastT + 0.60, duration - 1.70).coerceAtMost(duration - 0.35)
+        if (outroT > lastT + 0.35) {
             shots.add(
-                outroT to "{ t: ${fmt(outroT)}, dist: ${d(680.0)}, yaw: -0.26, pitch: 0.19, roll: -0.08, fov: 45, trackX: 0.30, panBiasX: -8, panBiasY: -8, curve: 'float' }"
+                outroT to "{ t: ${fmt(outroT)}, dist: ${d(620.0)}, yaw: -0.20, pitch: 0.14, roll: -0.05, fov: 44, trackX: 0.35, panBiasX: -6, panBiasY: -6, curve: 'float' }"
             )
         }
         shots.add(
-            duration to "{ t: ${fmt(duration)}, dist: ${d(820.0)}, yaw: -0.32, pitch: 0.23, roll: -0.09, fov: 46, trackX: 0.25, panBiasX: -8, panBiasY: -12, curve: 'float' }"
+            duration to "{ t: ${fmt(duration)}, dist: ${d(760.0)}, yaw: -0.24, pitch: 0.17, roll: -0.06, fov: 45, trackX: 0.28, panBiasX: -6, panBiasY: -10, curve: 'float' }"
         )
 
         return shots.map { it.second }

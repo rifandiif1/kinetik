@@ -69,7 +69,8 @@ object LyricTimestampParser {
         raw: String,
         clipDurationSec: Double,
         hasUploadedMedia: Boolean,
-        userNudgeSec: Double = 0.0
+        userNudgeSec: Double = 0.0,
+        trimStartSec: Double = 0.0
     ): ParsedLrcResult {
         val text = raw.replace("\r\n", "\n").trim()
         if (text.isBlank()) return ParsedLrcResult(emptyList())
@@ -113,9 +114,15 @@ object LyricTimestampParser {
         val firstT0 = nonPauseLines.first().startSec
         val lastT0 = nonPauseLines.last().startSec
 
-        // Determine if timestamps already fit from 00:00 of the uploaded clip,
-        // or if the user pasted a mid-song LRC snippet onto a trimmed clip (or preview before upload).
-        val needsMidSongRebase = when {
+        // If the user trimmed the audio/video starting at `trimStartSec` and the LRC contains
+        // lines inside `[trimStartSec - 1.5 .. trimStartSec + clipDurationSec + 1.5]`, align directly to `trimStartSec`!
+        val hasLinesInTrimWindow = hasUploadedMedia && trimStartSec > 0.05 && nonPauseLines.any { line ->
+            line.startSec >= (trimStartSec - 1.5) && line.startSec <= (trimStartSec + clipDurationSec + 1.5)
+        }
+
+        // Otherwise, determine if timestamps already fit from 00:00 of the uploaded clip,
+        // or if the user pasted a mid-song LRC snippet onto an already-trimmed clip.
+        val needsMidSongRebase = !hasLinesInTrimWindow && when {
             hasUploadedMedia && clipDurationSec > 2.0 ->
                 lastT0 >= (clipDurationSec - 0.15) && firstT0 > 1.0
             !hasUploadedMedia ->
@@ -123,12 +130,19 @@ object LyricTimestampParser {
             else -> false
         }
 
-        val autoShiftSec = if (needsMidSongRebase) firstT0 else 0.0
+        val autoShiftSec = when {
+            hasLinesInTrimWindow -> trimStartSec
+            needsMidSongRebase -> firstT0
+            else -> 0.0
+        }
         val totalShift = autoShiftSec - userNudgeSec
 
         val aligned = sorted.mapNotNull { line ->
             val shiftedStart = round2(line.startSec - totalShift)
             val shiftedEnd = round2(line.endSec - totalShift)
+            if (hasLinesInTrimWindow && shiftedEnd < 0.15) {
+                return@mapNotNull null
+            }
             if (hasUploadedMedia && clipDurationSec > 2.0 && shiftedStart >= clipDurationSec - 0.15) {
                 return@mapNotNull null
             }
@@ -188,10 +202,10 @@ object LyricTimestampParser {
             if (isEnhanced) {
                 append("Enhanced LRC ($totalWordTags kata) · ")
             }
-            if (needsMidSongRebase) {
-                append("Auto-geser ${formatTimestamp(firstT0)} → 00:00")
-            } else {
-                append("Pas dari 00:00")
+            when {
+                hasLinesInTrimWindow -> append("Potongan ${formatTimestamp(trimStartSec)} → 00:00")
+                needsMidSongRebase -> append("Auto-geser ${formatTimestamp(firstT0)} → 00:00")
+                else -> append("Pas dari 00:00")
             }
             if (abs(userNudgeSec) >= 0.05) {
                 val sign = if (userNudgeSec > 0) "+" else ""

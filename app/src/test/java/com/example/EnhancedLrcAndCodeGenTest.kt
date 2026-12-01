@@ -58,9 +58,9 @@ class EnhancedLrcAndCodeGenTest {
 
         val input = ChoreographyCompiler.CompileInput(
             songTitle = "Heaven With You",
-            artistName = "",
+            artistName = "Avenged Sevenfold",
             fileName = "heavenWithYou.ts",
-            fnName = "heavenWithYou",
+            fnName = "avengedSevenfold",
             languageSkin = LanguageSkin.TYPESCRIPT,
             durationSec = 44.0,
             lyrics = parsed.lines,
@@ -74,14 +74,34 @@ class EnhancedLrcAndCodeGenTest {
         }
         println("=== GENERATED SCREENSHOT-STYLE CODE ===\n$renderedCode\n=======================================")
 
-        assertTrue(renderedCode.contains("async function heavenWithYou(Love) {"))
-        assertTrue(renderedCode.contains("=>"))
+        assertTrue(renderedCode.contains("async function avengedSevenfold(HeavenWithYou) {"))
+        assertFalse("Should NOT contain arrow syntax =>", renderedCode.contains("=>"))
+        assertTrue("Should contain inline watermark // ig:@rifandifp", renderedCode.contains("// ig:@rifandifp"))
         assertTrue(renderedCode.contains("return "))
         assertTrue(preview.any { !it.badgeText.isNullOrBlank() && it.squiggleStartCol != null })
 
         val compiledJs = ChoreographyCompiler.compile(input)
         assertTrue(compiledJs.contains("export const LINES = ["))
+        assertTrue(compiledJs.contains("// ig:@rifandifp"))
+        val linesSection = compiledJs.substringAfter("export const LINES = [")
+        assertFalse(linesSection.contains("=>"))
         assertTrue(compiledJs.contains("badge:"))
         assertTrue(compiledJs.contains("squiggle:"))
+    }
+
+    @Test
+    fun alignsFullSongEnhancedLrcWithCustomTrimStartSec() {
+        val trimmed = LyricTimestampParser.parseAndAutoSync(
+            raw = sampleEnhancedLrc,
+            clipDurationSec = 45.0,
+            hasUploadedMedia = true,
+            userNudgeSec = 0.0,
+            trimStartSec = 135.0 // 02:15.00
+        )
+        assertTrue(trimmed.isEnhancedLrc)
+        assertEquals(135.0, trimmed.autoShiftSec, 0.01)
+        // [02:15.44] (135.44s) minus trimStartSec (135.00s) -> 0.44s!
+        assertEquals(0.44, trimmed.lines.first().startSec, 0.02)
+        assertEquals(0.70, trimmed.lines.first().words[1].startSec, 0.02)
     }
 }

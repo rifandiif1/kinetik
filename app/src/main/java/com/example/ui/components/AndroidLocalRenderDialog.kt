@@ -90,6 +90,7 @@ data class LocalRenderRequest(
     val slug: String,
     val songTitle: String,
     val mediaUriString: String,
+    val startSec: Double = 0.0,
     val durationSec: Double,
     val choreographyJs: String,
     val fps: Int = 30
@@ -196,6 +197,7 @@ fun AndroidLocalRenderDialog(
                 mediaUri = Uri.parse(request.mediaUriString),
                 durationSec = request.durationSec,
                 cacheDir = workDir,
+                startSec = request.startSec,
                 onProgress = { msg -> phaseText = msg }
             )
             envelopesJson = audioResult.envelopesJson
@@ -288,7 +290,8 @@ fun AndroidLocalRenderDialog(
                     videoOnlyFile = videoOnlyFile,
                     audioResult = audioResult,
                     outputFinalMp4 = finalMp4File,
-                    durationSec = request.durationSec
+                    durationSec = request.durationSec,
+                    startSec = request.startSec
                 )
                 videoOnlyFile.delete()
                 audioResult.aacFile?.delete()

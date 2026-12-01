@@ -81,6 +81,12 @@ data class StudioUiState(
     val lastSavedVideoName: String? = null,
     val activeLocalRender: LocalRenderRequest? = null
 ) {
+    val mediaTotalDurationSec: Double
+        get() = media?.durationSec?.takeIf { it > 1.0 } ?: durationSec
+
+    val trimEndSec: Double
+        get() = (startSec + durationSec).coerceAtMost(mediaTotalDurationSec)
+
     val previewCodeLines: List<PreviewCodeLine>
         get() = ChoreographyCompiler.buildPreviewLines(
             ChoreographyCompiler.CompileInput(
@@ -114,6 +120,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private var tickerJob: Job? = null
 
     private var autoCheckedRepoKey: String = ""
+    private var userEditedTitle: Boolean = false
+    private var userEditedArtist: Boolean = false
 
     init {
         viewModelScope.launch {
@@ -137,14 +145,27 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateSongTitle(title: String) {
+        userEditedTitle = title.isNotBlank()
         _uiState.update { state ->
             val autoFile = ChoreographyCompiler.defaultFileName(title, state.languageSkin)
-            state.copy(songTitle = title, fileName = autoFile)
+            val fallbackFn = if (state.artistName.isNotBlank()) {
+                ChoreographyCompiler.toCamelIdentifier(state.artistName, fallback = "artist")
+            } else {
+                ChoreographyCompiler.toCamelIdentifier(title, fallback = "artist")
+            }
+            state.copy(songTitle = title, fileName = autoFile, fnName = fallbackFn)
         }
     }
 
     fun updateArtistName(artist: String) {
-        _uiState.update { it.copy(artistName = artist) }
+        userEditedArtist = artist.isNotBlank()
+        _uiState.update { state ->
+            val nextFn = ChoreographyCompiler.toCamelIdentifier(
+                raw = artist.ifBlank { state.songTitle },
+                fallback = "artist"
+            )
+            state.copy(artistName = artist, fnName = nextFn)
+        }
     }
 
     fun updateFileName(fileName: String) {
@@ -169,9 +190,61 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 startSec = max(0.0, startSec),
-                durationSec = durationSec.coerceIn(5.0, 240.0)
+                durationSec = durationSec.coerceIn(3.0, 240.0)
             )
         }
+    }
+
+    fun updateTrimRange(newStartSec: Double, newEndSec: Double) {
+        val state = _uiState.value
+        val total = state.mediaTotalDurationSec.coerceAtLeast(3.0)
+        val minLen = kotlin.math.min(3.0, total)
+        var s = newStartSec.coerceIn(0.0, max(0.0, total - minLen))
+        var e = newEndSec.coerceIn(s + minLen, total)
+        s = round2(s)
+        e = round2(e)
+        val clipDur = round2((e - s).coerceAtLeast(minLen))
+
+        val curPos = state.audioPositionSec
+        val nextPos = if (curPos < s || curPos > e) s else curPos
+        if (nextPos != curPos) {
+            runCatching { mediaPlayer?.seekTo((nextPos * 1000.0).toInt()) }
+        }
+
+        _uiState.update { cur ->
+            val trimmed = cur.copy(
+                startSec = s,
+                durationSec = clipDur,
+                audioPositionSec = nextPos
+            )
+            if (trimmed.rawLrcText.isNotBlank()) {
+                applyAutoSyncState(trimmed, trimmed.rawLrcText, userNudgeSec = trimmed.userNudgeSec)
+            } else {
+                trimmed
+            }
+        }
+    }
+
+    fun setTrimStartAtCurrentPosition() {
+        val s = _uiState.value
+        val pos = s.audioPositionSec
+        val end = s.trimEndSec
+        val safeStart = pos.coerceIn(0.0, max(0.0, end - 3.0))
+        updateTrimRange(safeStart, end)
+    }
+
+    fun setTrimEndAtCurrentPosition() {
+        val s = _uiState.value
+        val pos = s.audioPositionSec
+        val start = s.startSec
+        val total = s.mediaTotalDurationSec
+        val safeEnd = pos.coerceIn((start + 3.0).coerceAtMost(total), total)
+        updateTrimRange(start, safeEnd)
+    }
+
+    fun resetTrimRange() {
+        val total = _uiState.value.mediaTotalDurationSec
+        updateTrimRange(0.0, total)
     }
 
     fun updateLookConfig(transform: (LookConfig) -> LookConfig) {
@@ -240,22 +313,31 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             raw = rawText,
             clipDurationSec = clipDur,
             hasUploadedMedia = hasMedia,
-            userNudgeSec = userNudgeSec
+            userNudgeSec = userNudgeSec,
+            trimStartSec = state.startSec
         )
 
-        val resolvedTitle = parsed.detectedTitle?.take(32)
-            ?: state.media?.let { cleanTitleFromFileName(it.displayName) }
-            ?: state.songTitle.ifBlank { "Midnight" }
-        val resolvedArtist = parsed.detectedArtist ?: state.artistName
+        val resolvedTitle = when {
+            userEditedTitle && state.songTitle.isNotBlank() -> state.songTitle
+            !parsed.detectedTitle.isNullOrBlank() -> parsed.detectedTitle.take(32)
+            state.songTitle.isNotBlank() -> state.songTitle
+            state.media != null -> cleanTitleFromFileName(state.media.displayName)
+            else -> ""
+        }
+        val resolvedArtist = when {
+            userEditedArtist && state.artistName.isNotBlank() -> state.artistName
+            !parsed.detectedArtist.isNullOrBlank() -> parsed.detectedArtist.take(32)
+            else -> state.artistName
+        }
         val autoSkin = LanguageSkin.TYPESCRIPT
-        val autoFile = ChoreographyCompiler.defaultFileName(resolvedTitle, autoSkin)
-        val autoFn = inferFnName(resolvedTitle)
+        val autoFile = ChoreographyCompiler.defaultFileName(resolvedTitle.ifBlank { "midnight" }, autoSkin)
+        val autoFn = ChoreographyCompiler.toCamelIdentifier(
+            raw = resolvedArtist.ifBlank { resolvedTitle },
+            fallback = "artist"
+        )
 
-        // Automatically choose camera energy based on average lyric pacing
-        val avgLineDur = if (parsed.lines.isNotEmpty()) {
-            parsed.lines.map { (it.endSec - it.startSec).coerceAtLeast(0.5) }.average()
-        } else 3.0
-        val autoCamera = if (avgLineDur >= 3.2) CameraPreset.CALM_ABOUT_YOU else CameraPreset.BOLDER_BERANI
+        // Default to ultra-smooth cinema float camera for silky movement & typing
+        val autoCamera = CameraPreset.CALM_ABOUT_YOU
 
         val resolvedDuration = when {
             hasMedia -> state.durationSec
@@ -275,7 +357,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             fileName = autoFile,
             fnName = autoFn,
             durationSec = resolvedDuration,
-            startSec = 0.0,
             lookConfig = state.lookConfig.copy(
                 cameraPreset = autoCamera,
                 fps = 60,
@@ -371,11 +452,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleAudioPlayback() {
-        val media = _uiState.value.media
+        val state = _uiState.value
+        val media = state.media
         if (media == null) {
             _uiState.update { it.copy(errorMessage = "Upload audio atau video dulu untuk preview & tap-sync.") }
             return
         }
+        val trimStart = state.startSec
+        val trimEnd = state.trimEndSec
         val mp = mediaPlayer
         if (mp != null && mp.isPlaying) {
             mp.pause()
@@ -384,23 +468,33 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         if (mp != null) {
+            val curSec = mp.currentPosition / 1000.0
+            if (curSec < trimStart - 0.05 || curSec >= trimEnd - 0.10) {
+                runCatching { mp.seekTo((trimStart * 1000.0).toInt()) }
+                _uiState.update { it.copy(audioPositionSec = trimStart) }
+            }
             mp.start()
             _uiState.update { it.copy(isPlayingAudio = true) }
             startAudioTicker()
             return
         }
         runCatching {
+            val startAt = if (state.audioPositionSec in trimStart..(trimEnd - 0.15)) state.audioPositionSec else trimStart
             val player = MediaPlayer().apply {
                 setDataSource(appContext, Uri.parse(media.uriString))
                 prepare()
+                if (startAt > 0.01) {
+                    seekTo((startAt * 1000.0).toInt())
+                }
                 setOnCompletionListener {
                     tickerJob?.cancel()
-                    _uiState.update { it.copy(isPlayingAudio = false, audioPositionSec = 0.0) }
+                    val resetPos = _uiState.value.startSec
+                    _uiState.update { it.copy(isPlayingAudio = false, audioPositionSec = resetPos) }
                 }
                 start()
             }
             mediaPlayer = player
-            _uiState.update { it.copy(isPlayingAudio = true) }
+            _uiState.update { it.copy(isPlayingAudio = true, audioPositionSec = startAt) }
             startAudioTicker()
         }.onFailure { err ->
             _uiState.update { it.copy(errorMessage = "Tidak bisa memutar media: ${err.message}") }
@@ -408,7 +502,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun seekAudioTo(seconds: Double) {
-        val clamped = seconds.coerceIn(0.0, _uiState.value.media?.durationSec ?: _uiState.value.durationSec)
+        val maxDur = _uiState.value.mediaTotalDurationSec
+        val clamped = seconds.coerceIn(0.0, maxDur)
         runCatching {
             mediaPlayer?.seekTo((clamped * 1000.0).toInt())
         }
@@ -422,6 +517,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val mp = mediaPlayer
                 if (mp != null && mp.isPlaying) {
                     val posSec = mp.currentPosition / 1000.0
+                    val curState = _uiState.value
+                    val trimEnd = curState.trimEndSec
+                    if (posSec >= trimEnd - 0.04) {
+                        runCatching {
+                            mp.pause()
+                            mp.seekTo((curState.startSec * 1000.0).toInt())
+                        }
+                        _uiState.update {
+                            it.copy(isPlayingAudio = false, audioPositionSec = curState.startSec)
+                        }
+                        break
+                    }
                     _uiState.update { it.copy(audioPositionSec = posSec) }
                 }
                 delay(50)
@@ -737,6 +844,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     slug = slug,
                     songTitle = s.songTitle.ifBlank { "KinetiCode" },
                     mediaUriString = media.uriString,
+                    startSec = s.startSec,
                     durationSec = s.durationSec.coerceAtLeast(3.0),
                     choreographyJs = choreographyJs,
                     fps = 30
@@ -832,7 +940,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 mediaFileName = media.displayName,
                 choreographyJs = choreographyJs,
                 jobJson = jobJson,
-                startSec = 0.0,
+                startSec = s.startSec,
                 durationSec = s.durationSec,
                 fps = 60,
                 makeTiktokHd = true,

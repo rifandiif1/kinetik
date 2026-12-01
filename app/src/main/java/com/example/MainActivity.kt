@@ -288,6 +288,12 @@ private fun KinetiCodeApp(
                                 },
                                 onTogglePlay = vm::toggleAudioPlayback,
                                 onSeekAudio = vm::seekAudioTo,
+                                onArtistNameChanged = vm::updateArtistName,
+                                onSongTitleChanged = vm::updateSongTitle,
+                                onTrimRangeChanged = vm::updateTrimRange,
+                                onSetTrimStartHere = vm::setTrimStartAtCurrentPosition,
+                                onSetTrimEndHere = vm::setTrimEndAtCurrentPosition,
+                                onResetTrim = vm::resetTrimRange,
                                 onRawLrcChanged = vm::onRawLrcChanged,
                                 onClearRawLrc = vm::clearRawLrc,
                                 onPickLrcFile = {
