@@ -29,6 +29,24 @@ Di dalam APK Android, Anda cukup:
 
 ---
 
+## Cara Mendapatkan / Build APK KinetiCode
+
+Ada **2 cara** untuk mendapatkan file `.apk` KinetiCode agar bisa langsung di-install di HP Android:
+
+### Cara 1 — Build Otomatis via GitHub Actions (Sudah Disediakan!)
+Project ini sudah dilengkapi workflow **`.github/workflows/build-apk.yml`**.
+1. Push project ini ke repository GitHub Anda (atau ekstrak ZIP lalu push ke GitHub).
+2. Buka tab **Actions** di repository GitHub → pilih workflow **Build Android APK (KinetiCode)**.
+3. Workflow berjalan otomatis setiap ada push kode Android, atau Anda bisa klik **Run workflow** kapan saja (pilih `debug` agar langsung bisa di-install tanpa perlu setup keystore).
+4. Setelah selesai (centang hijau), buka run tersebut → gulir ke **Artifacts** → unduh **`KinetiCode-APK-debug`**, ekstrak, lalu install `KinetiCode-debug.apk` di HP Android Anda.
+   - *(Opsional)* Jika ingin build versi `release` bertanda tangan produksi, tambahkan GitHub Secrets `RELEASE_KEYSTORE_BASE64`, `STORE_PASSWORD`, dan `KEY_PASSWORD`, lalu jalankan workflow dengan `build_type = release`.
+   - Workflow ini otomatis mengabaikan folder `jobs/**` dan `studio/**`, sehingga aman dipakai di repository yang sama dengan workflow render video (`render-video.yml`).
+
+### Cara 2 — Generate APK Langsung dari Google AI Studio
+Anda juga dapat langsung membuat file APK/AAB dari menu **Settings** di Google AI Studio tanpa menunggu GitHub Actions.
+
+---
+
 ## Persiapan Awal (Sekali Saja)
 
 ### 1. Buat Repository GitHub
