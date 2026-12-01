@@ -74,6 +74,14 @@ internal object PoeticCodeSynthesizer {
         isFinalLine: Boolean,
         prevLineEndT: Double
     ): List<SynthesizedLine> {
+        if (lyric.customCode.isNotBlank()) {
+            return synthesizeCustomCode(
+                rawCode = lyric.customCode,
+                lyric = lyric,
+                prevLineEndT = prevLineEndT
+            )
+        }
+
         if (lyric.isPauseComment) {
             val t0 = max(prevLineEndT + 0.03, lyric.startSec)
             val t1 = max(t0 + 0.22, lyric.endSec)
@@ -138,6 +146,237 @@ internal object PoeticCodeSynthesizer {
         return listOf(lineA, lineB)
     }
 
+    private val syntaxKeywords = setOf(
+        "return", "const", "let", "var", "await", "async", "function", "if", "else",
+        "for", "while", "true", "false", "null", "undefined", "new", "try", "catch",
+        "throw", "pub", "fn", "def", "fun", "val", "suspend", "class", "import", "export"
+    )
+
+    private data class RawSyntaxToken(
+        val text: String,
+        val color: String,
+        val italic: Boolean = false,
+        val isQuoted: Boolean = false,
+        val isIdent: Boolean = false,
+        val isMethod: Boolean = false
+    )
+
+    private fun synthesizeCustomCode(
+        rawCode: String,
+        lyric: LyricLine,
+        prevLineEndT: Double
+    ): List<SynthesizedLine> {
+        val subLines = rawCode.replace("\r\n", "\n")
+            .split("\n")
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+        if (subLines.isEmpty()) return emptyList()
+
+        val baseStart = max(prevLineEndT + 0.02, lyric.startSec)
+        val totalSpan = max(0.35, lyric.endSec - baseStart)
+        val totalChars = subLines.sumOf { max(1, it.length) }.toDouble()
+        var cursorT = baseStart
+
+        return subLines.mapIndexed { idx, lineText ->
+            val slice = if (subLines.size == 1) totalSpan else totalSpan * (max(1, lineText.length) / totalChars)
+            val subStart = cursorT
+            val subEnd = if (idx == subLines.lastIndex) max(subStart + 0.25, lyric.endSec) else (subStart + slice)
+            cursorT = subEnd
+            buildTimedCustomLine(
+                code = lineText,
+                startSec = subStart,
+                endSec = subEnd,
+                isHero = lyric.isHero
+            )
+        }
+    }
+
+    private fun buildTimedCustomLine(
+        code: String,
+        startSec: Double,
+        endSec: Double,
+        isHero: Boolean
+    ): SynthesizedLine {
+        val rawTokens = tokenizeCustomCode(code)
+        if (rawTokens.isEmpty()) {
+            return SynthesizedLine(
+                tokens = listOf(SynthesizedToken(code, "white", startSec, max(startSec + 0.2, endSec))),
+                startT = startSec,
+                endT = max(startSec + 0.2, endSec)
+            )
+        }
+
+        // Split off trailing closing punctuation (e.g. `);`, `));`, `;`) so it types briskly right after the last word/quote
+        val lastTok = rawTokens.last()
+        val hasBriskClose = rawTokens.size > 1 &&
+            lastTok.color == "punct" &&
+            lastTok.text.all { it in ");]} " }
+        val bodyTokens = if (hasBriskClose) rawTokens.dropLast(1) else rawTokens
+        val closeToken = if (hasBriskClose) lastTok else null
+
+        val bodyChars = bodyTokens.sumOf { max(1, it.text.length) }
+        val availSpan = max(0.24, endSec - startSec)
+        val closeReserve = if (closeToken != null) (closeToken.text.length * 0.022).coerceIn(0.035, 0.075) else 0.0
+        val naturalBodyDur = (bodyChars * 0.062).coerceIn(0.22, max(0.32, availSpan - closeReserve))
+        val bodyDur = min(max(0.18, availSpan - closeReserve), naturalBodyDur)
+
+        val timed = mutableListOf<SynthesizedToken>()
+        var col = 0
+        var lastQuotedStart: Int? = null
+        var lastQuotedEnd: Int? = null
+        var lastIdentStart: Int? = null
+        var lastIdentEnd: Int? = null
+        var methodEndCol: Int? = null
+        var methodLabel: String? = null
+
+        var tCursor = startSec
+        val denom = bodyChars.coerceAtLeast(1).toDouble()
+        for (rt in bodyTokens) {
+            val wDur = max(0.02, bodyDur * (max(1, rt.text.length) / denom))
+            val t0 = tCursor
+            val t1 = t0 + wDur
+            tCursor = t1
+
+            if (rt.isQuoted) {
+                lastQuotedStart = col
+                lastQuotedEnd = col + rt.text.length
+            } else if (rt.isIdent) {
+                lastIdentStart = col
+                lastIdentEnd = col + rt.text.length
+                if (rt.isMethod && methodEndCol == null) {
+                    methodEndCol = col + rt.text.length
+                    methodLabel = rt.text.take(16)
+                }
+            }
+            col += rt.text.length
+
+            timed.add(
+                SynthesizedToken(
+                    text = rt.text,
+                    color = rt.color,
+                    t0 = t0,
+                    t1 = t1,
+                    hero = when {
+                        rt.isQuoted -> if (isHero) 1.32 else 0.92
+                        rt.isMethod && isHero -> 0.85
+                        else -> 0.0
+                    },
+                    italic = rt.italic
+                )
+            )
+        }
+
+        if (closeToken != null) {
+            val cT0 = tCursor
+            val cT1 = min(max(cT0 + 0.03, endSec), cT0 + closeReserve)
+            timed.add(
+                SynthesizedToken(
+                    text = closeToken.text,
+                    color = "punct",
+                    t0 = cT0,
+                    t1 = cT1
+                )
+            )
+            tCursor = cT1
+        }
+
+        val sqStart = lastQuotedStart ?: lastIdentStart
+        val sqEnd = lastQuotedEnd ?: lastIdentEnd
+        return SynthesizedLine(
+            tokens = timed,
+            stringStartCol = sqStart,
+            stringEndCol = sqEnd,
+            methodEndCol = methodEndCol,
+            methodLabel = methodLabel,
+            startT = timed.minOfOrNull { it.t0 } ?: startSec,
+            endT = timed.maxOfOrNull { it.t1 } ?: tCursor
+        )
+    }
+
+    private fun tokenizeCustomCode(code: String): List<RawSyntaxToken> {
+        val out = mutableListOf<RawSyntaxToken>()
+        val n = code.length
+        var i = 0
+        while (i < n) {
+            val ch = code[i]
+            // Line comment `//...` or `#...`
+            if ((ch == '/' && i + 1 < n && code[i + 1] == '/') || ch == '#') {
+                out.add(RawSyntaxToken(code.substring(i), color = "comment", italic = true))
+                break
+            }
+            // Quoted string `"..."` or `'...'` or `` `...` ``
+            if (ch == '"' || ch == '\'' || ch == '`') {
+                val quote = ch
+                var j = i + 1
+                while (j < n) {
+                    if (code[j] == '\\' && j + 1 < n) {
+                        j += 2
+                        continue
+                    }
+                    if (code[j] == quote) {
+                        j++
+                        break
+                    }
+                    j++
+                }
+                out.add(RawSyntaxToken(code.substring(i, j), color = "strGold", isQuoted = true))
+                i = j
+                continue
+            }
+            // Identifier or keyword
+            if (ch.isLetter() || ch == '_' || ch == '$') {
+                var j = i + 1
+                while (j < n && (code[j].isLetterOrDigit() || code[j] == '_' || code[j] == '$')) {
+                    j++
+                }
+                val word = code.substring(i, j)
+                var k = j
+                while (k < n && code[k] == ' ') k++
+                val followedByParen = k < n && code[k] == '('
+                val color = when {
+                    word in syntaxKeywords -> "kw"
+                    followedByParen -> "fn"
+                    else -> "obj"
+                }
+                out.add(
+                    RawSyntaxToken(
+                        text = word,
+                        color = color,
+                        isIdent = word !in syntaxKeywords,
+                        isMethod = followedByParen && word !in syntaxKeywords
+                    )
+                )
+                i = j
+                continue
+            }
+            // Numeric literal
+            if (ch.isDigit()) {
+                var j = i + 1
+                while (j < n && (code[j].isDigit() || code[j] == '.')) j++
+                out.add(RawSyntaxToken(code.substring(i, j), color = "orange"))
+                i = j
+                continue
+            }
+            // Punctuation / spaces grouped cleanly
+            var j = i + 1
+            while (j < n &&
+                !code[j].isLetterOrDigit() &&
+                code[j] != '_' &&
+                code[j] != '$' &&
+                code[j] != '"' &&
+                code[j] != '\'' &&
+                code[j] != '`' &&
+                code[j] != '#' &&
+                !(code[j] == '/' && j + 1 < n && code[j + 1] == '/')
+            ) {
+                j++
+            }
+            out.add(RawSyntaxToken(code.substring(i, j), color = "punct"))
+            i = j
+        }
+        return out
+    }
+
     private fun buildSingleLine(
         words: List<LyricWord>,
         lineIndex: Int,
@@ -165,10 +404,10 @@ internal object PoeticCodeSynthesizer {
                 val p0 = max(prevLineEndT + 0.01, w.startSec - 0.14)
                 builder.emitRaw("feel", "fn", p0, max(p0 + 0.04, w.startSec - 0.02))
                 builder.emitGlue("(", "punct", w.startSec)
-                builder.emitQuotedWords(listOf(w))
+                builder.emitQuotedWords(listOf(w), reserveCloseSec = 0.07)
                 builder.emitClose(");", w.endSec)
             } else {
-                builder.emitQuotedWords(listOf(w))
+                builder.emitQuotedWords(listOf(w), reserveCloseSec = 0.05)
                 builder.emitClose(";", w.endSec)
             }
             return builder.build(words.first().startSec, words.last().endSec)
@@ -177,7 +416,7 @@ internal object PoeticCodeSynthesizer {
         if (n == 2) {
             builder.emitCamelSegment(listOf(words[0]), color = "fn", isMethod = true)
             builder.emitGlue("(", "punct", words[1].startSec)
-            builder.emitQuotedWords(listOf(words[1]))
+            builder.emitQuotedWords(listOf(words[1]), reserveCloseSec = 0.07)
             builder.emitClose(");", words.last().endSec)
             return builder.build(words.first().startSec, words.last().endSec)
         }
@@ -196,10 +435,10 @@ internal object PoeticCodeSynthesizer {
             builder.emitGlue("(", "punct", rightWords.first().startSec)
 
             if (rightWords.size <= 2) {
-                builder.emitCamelSegment(rightWords, color = "fn", isMethod = false)
+                builder.emitCamelSegment(rightWords, color = "fn", isMethod = false, reserveTailSec = 0.09)
                 builder.emitClose("());", rightWords.last().endSec)
             } else if (rightWords.size == 3 && cleanIdent(rightWords.last().text) in callEndingVerbs) {
-                emitDotChain(builder, rightWords, endsWithMethod = true)
+                emitDotChain(builder, rightWords, endsWithMethod = true, reserveTailSec = 0.09)
                 builder.emitClose("());", rightWords.last().endSec)
             } else {
                 val tailCount = pickQuotedTailCount(rightWords, maxTail = 3)
@@ -207,7 +446,7 @@ internal object PoeticCodeSynthesizer {
                 val rQuoted = rightWords.takeLast(tailCount)
                 emitDotChain(builder, rPrefix, endsWithMethod = true)
                 builder.emitGlue("(", "punct", rQuoted.first().startSec)
-                builder.emitQuotedWords(rQuoted)
+                builder.emitQuotedWords(rQuoted, reserveCloseSec = 0.09)
                 builder.emitClose("));", rightWords.last().endSec)
             }
             return builder.build(words.first().startSec, words.last().endSec)
@@ -230,11 +469,11 @@ internal object PoeticCodeSynthesizer {
                 if (headPrefix.size >= 2 && headQuoted.isNotEmpty()) {
                     emitDotChain(builder, headPrefix, endsWithMethod = true)
                     builder.emitGlue("(", "punct", headQuoted.first().startSec)
-                    builder.emitQuotedWords(headQuoted)
+                    builder.emitQuotedWords(headQuoted, reserveCloseSec = 0.03)
                     builder.emitGlue(").", "punct", prepWord.startSec)
                     builder.emitCamelSegment(listOf(prepWord), color = "fn", isMethod = false)
                     builder.emitGlue("(", "punct", objTail.first().startSec)
-                    emitDotChain(builder, objTail, endsWithMethod = false)
+                    emitDotChain(builder, objTail, endsWithMethod = false, reserveTailSec = 0.07)
                     builder.emitClose(");", words.last().endSec)
                     return builder.build(words.first().startSec, words.last().endSec)
                 }
@@ -249,7 +488,7 @@ internal object PoeticCodeSynthesizer {
 
         emitDotChain(builder, prefixWords, endsWithMethod = true)
         builder.emitGlue("(", "punct", quotedWords.first().startSec)
-        builder.emitQuotedWords(quotedWords)
+        builder.emitQuotedWords(quotedWords, reserveCloseSec = 0.07)
         builder.emitClose(");", words.last().endSec)
 
         return builder.build(words.first().startSec, words.last().endSec)
@@ -263,7 +502,8 @@ internal object PoeticCodeSynthesizer {
     private fun emitDotChain(
         builder: TokenStreamBuilder,
         words: List<LyricWord>,
-        endsWithMethod: Boolean
+        endsWithMethod: Boolean,
+        reserveTailSec: Double = 0.0
     ) {
         if (words.isEmpty()) return
         val groups = groupIntoChainSegments(words)
@@ -273,7 +513,12 @@ internal object PoeticCodeSynthesizer {
             }
             val isLast = idx == groups.lastIndex
             val color = if (isLast && endsWithMethod) "fn" else "obj"
-            builder.emitCamelSegment(group, color = color, isMethod = isLast && endsWithMethod)
+            builder.emitCamelSegment(
+                words = group,
+                color = color,
+                isMethod = isLast && endsWithMethod,
+                reserveTailSec = if (isLast) reserveTailSec else 0.0
+            )
         }
     }
 
@@ -458,28 +703,46 @@ internal object PoeticCodeSynthesizer {
         private var methodEndCol: Int? = null
         private var methodLabel: String? = null
 
-        fun emitRaw(text: String, color: String, t0: Double, t1: Double, hero: Double = 0.0) {
+        /**
+         * Caps artificially long vocal sustains/pauses so short words like "you" or "do" type at
+         * natural human coding cadence (~65–80ms/char) instead of crawling until the next line starts,
+         * while always respecting tighter fast-paced Enhanced LRC timings.
+         */
+        private fun naturalWordEnd(w: LyricWord, pieceLen: Int, reserveAfterSec: Double): Double {
+            val t0 = max(0.0, w.startSec)
+            val naturalMaxDur = (pieceLen * 0.072).coerceIn(0.14, 0.48)
+            val hardCeiling = max(t0 + 0.08, w.endSec - reserveAfterSec)
+            return min(hardCeiling, t0 + naturalMaxDur).coerceAtLeast(t0 + 0.07)
+        }
+
+        fun emitRaw(text: String, color: String, t0: Double, t1: Double, hero: Double = 0.0, snapIn: Boolean = false) {
             if (text.isEmpty()) return
             val safeT0 = max(0.0, t0)
-            val safeT1 = max(safeT0 + 0.04, t1)
-            tokens.add(SynthesizedToken(text = text, color = color, t0 = safeT0, t1 = safeT1, hero = hero, snapIn = false))
+            val safeT1 = max(safeT0 + 0.02, t1)
+            tokens.add(SynthesizedToken(text = text, color = color, t0 = safeT0, t1 = safeT1, hero = hero, snapIn = snapIn))
             currentCol += text.length
             lastT = max(lastT, safeT1)
         }
 
         fun emitGlue(text: String, color: String, beforeT: Double) {
-            val t1 = max(lastT + 0.02, beforeT)
-            val t0 = max(lastT - 0.015, t1 - 0.055).coerceAtLeast(0.0)
+            val t1 = max(lastT + 0.015, beforeT)
+            val t0 = max(lastT - 0.01, t1 - 0.04).coerceAtLeast(0.0)
             emitRaw(text, color, t0, t1)
         }
 
-        fun emitCamelSegment(words: List<LyricWord>, color: String, isMethod: Boolean) {
+        fun emitCamelSegment(
+            words: List<LyricWord>,
+            color: String,
+            isMethod: Boolean,
+            reserveTailSec: Double = 0.0
+        ) {
             val labelBuilder = StringBuilder()
             words.forEachIndexed { idx, w ->
                 val piece = toCamelPiece(w.text, capitalizeFirst = idx > 0)
                 labelBuilder.append(piece)
                 val t0 = max(0.0, w.startSec)
-                val t1 = max(t0 + 0.08, w.endSec)
+                val reserve = if (idx == words.lastIndex) reserveTailSec else 0.0
+                val t1 = naturalWordEnd(w, piece.length, reserveAfterSec = reserve)
                 emitRaw(
                     text = piece,
                     color = color,
@@ -494,20 +757,22 @@ internal object PoeticCodeSynthesizer {
             }
         }
 
-        fun emitQuotedWords(words: List<LyricWord>) {
+        fun emitQuotedWords(words: List<LyricWord>, reserveCloseSec: Double = 0.07) {
             if (words.isEmpty()) return
             stringStartCol = currentCol
             val firstStart = words.first().startSec
             val openT1 = max(lastT + 0.01, firstStart)
-            val openT0 = max(0.0, openT1 - 0.045)
+            val openT0 = max(0.0, openT1 - 0.035)
             emitRaw("\"", "strGold", openT0, openT1)
 
             val heroBoost = if (isHero) 1.32 else 0.92
             words.forEachIndexed { idx, w ->
                 val cleanWord = w.text.replace("\"", "").trim()
-                val piece = if (idx < words.lastIndex) "$cleanWord " else cleanWord
+                val isLastWord = idx == words.lastIndex
+                val piece = if (!isLastWord) "$cleanWord " else cleanWord
                 val t0 = max(0.0, w.startSec)
-                val t1 = max(t0 + 0.09, w.endSec)
+                val reserve = if (isLastWord) reserveCloseSec + 0.025 else 0.0
+                val t1 = naturalWordEnd(w, cleanWord.length, reserveAfterSec = reserve)
                 emitRaw(
                     text = piece,
                     color = "strGold",
@@ -517,16 +782,19 @@ internal object PoeticCodeSynthesizer {
                 )
             }
 
-            val lastEnd = words.last().endSec
-            val closeQuoteT0 = max(lastT - 0.035, lastEnd - 0.05).coerceAtLeast(0.0)
-            val closeQuoteT1 = max(closeQuoteT0 + 0.04, lastEnd)
+            // Immediately close the string quote right after the final word finishes typing!
+            val closeQuoteT0 = lastT
+            val closeQuoteT1 = closeQuoteT0 + 0.022
             emitRaw("\"", "strGold", closeQuoteT0, closeQuoteT1)
             stringEndCol = currentCol
         }
 
         fun emitClose(text: String, endSec: Double) {
-            val t0 = max(lastT - 0.025, endSec - 0.06).coerceAtLeast(0.0)
-            val t1 = max(t0 + 0.05, endSec)
+            // Brisk, natural closing keystrokes `);` / `));` immediately following the last word/quote
+            val t0 = lastT
+            val dur = (text.length * 0.022).coerceIn(0.035, 0.075)
+            val maxAllowedEnd = max(t0 + 0.03, endSec)
+            val t1 = min(maxAllowedEnd, t0 + dur)
             emitRaw(text, "punct", t0, t1)
         }
 

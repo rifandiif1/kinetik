@@ -880,7 +880,7 @@ export async function createTypographyEngine(canvas) {
   let sFov = 46.0, vFov = 0;
 
   let curX = -CENTER_COL * CHAR_ADV_3D, curY = 0, vCurX = 0, vCurY = 0;
-  let curR = 0.38, curG = 0.69, curB = 0.94;
+  let curR = 1.0, curG = 1.0, curB = 1.0;
   let prevProjX = 0, prevProjY = 0;
 
   for (let f = 0; f < N; f++) {
@@ -891,7 +891,16 @@ export async function createTypographyEngine(canvas) {
 
     let activeLine = parsedLines[0];
     for (let i = 0; i < parsedLines.length; i++) {
-      if (!parsedLines[i].blank && t >= parsedLines[i].lineStartT - 0.14) {
+      if (parsedLines[i].blank) continue;
+      let prevEnd = -Infinity;
+      for (let p = i - 1; p >= 0; p--) {
+        if (!parsedLines[p].blank) { prevEnd = parsedLines[p].lineEndT; break; }
+      }
+      const switchT = Math.min(
+        parsedLines[i].lineStartT,
+        Math.max(parsedLines[i].lineStartT - 0.10, prevEnd + 0.04)
+      );
+      if (t >= switchT) {
         activeLine = parsedLines[i];
       }
     }
@@ -944,11 +953,10 @@ export async function createTypographyEngine(canvas) {
     simCurPos[f * 2 + 0] = curX;
     simCurPos[f * 2 + 1] = curY;
 
-    const targetHex = activeLine.cursorColor || '#61afef';
-    const [cr, cg, cb] = hexToRgb01(targetHex);
-    curR = lerp(curR, cr, 0.08);
-    curG = lerp(curG, cg, 0.08);
-    curB = lerp(curB, cb, 0.08);
+    // Pure crisp white OLED typing cursor
+    curR = 1.0;
+    curG = 1.0;
+    curB = 1.0;
     simCurColor[f * 3 + 0] = curR;
     simCurColor[f * 3 + 1] = curG;
     simCurColor[f * 3 + 2] = curB;
@@ -2062,24 +2070,37 @@ export async function createTypographyEngine(canvas) {
       gl.drawArrays(gl.TRIANGLES, 0, quadVertCount);
     }
 
-    // 1E. Sleek Refined Caret with Balanced Toned-Down Glow + Smooth 120fps Trail (`Z = curZ + 1.2`)
+    // 1E. Pure Crisp White Blinking VS Code Caret (`Z = curZ + 1.2`)
     gl.bindTexture(gl.TEXTURE_2D, cursorTex);
     gl.uniform1f(U(progQuad, 'uBaseBlur'), 0.0);
     gl.uniform1f(U(progQuad, 'uSubpixelMix'), 0.85);
-    const blink = 0.90 + 0.10 * Math.sin(t * 10.0);
+    let freshestCharAge = 99.0;
+    if (actPl && actPl.chars && actPl.chars.length > 0) {
+      for (let ci = actPl.chars.length - 1; ci >= 0; ci--) {
+        const age = t - actPl.chars[ci].tAppear;
+        if (age >= 0) { freshestCharAge = age; break; }
+      }
+    }
+    // Solid crisp white while actively typing; smooth authentic VS Code blink when resting/pausing
+    const idleBlinkT = Math.max(0.0, freshestCharAge - 0.22);
+    const blinkWave = 0.5 + 0.5 * Math.cos(idleBlinkT * 10.5);
+    const blink = freshestCharAge < 0.22 ? 1.0 : lerp(0.05, 1.0, smoothstep(0.16, 0.76, blinkWave));
     const curFade = smoothstep(META.duration, META.duration - 1.0, t);
+    const prevRefF = Math.max(0, f0 - 3);
+    const trailMove = clamp(Math.hypot(curX - simCurPos[prevRefF * 2 + 0], curY - simCurPos[prevRefF * 2 + 1]) / 3.0, 0.0, 1.0);
 
     for (let k = 8; k >= 0; k--) {
       const sf = Math.max(0, f0 - k);
       const cx = k === 0 ? curX : simCurPos[sf * 2 + 0];
       const cy = k === 0 ? curY : simCurPos[sf * 2 + 1];
       const isHead = k === 0;
-      const trailA = isHead ? 0.96 : Math.pow(1.0 - k / 9.0, 2.3) * 0.18;
+      const trailA = isHead ? 0.98 : Math.pow(1.0 - k / 9.0, 2.3) * 0.16 * trailMove;
+      if (!isHead && trailA < 0.005) continue;
 
       const cModel = mat4ModelTS(cx + 3.0, cy + 1.0, curZ + 1.2, isHead ? 8.6 : 7.4, isHead ? 18.4 : 16.0);
       gl.uniformMatrix4fv(U(progQuad, 'uModel'), false, cModel);
-      gl.uniform4f(U(progQuad, 'uTint'), curR, curG, curB, trailA * blink * curFade);
-      gl.uniform1f(U(progQuad, 'uEmissive'), isHead ? 1.02 + kick * 0.18 : 0.24);
+      gl.uniform4f(U(progQuad, 'uTint'), 1.0, 1.0, 1.0, trailA * blink * curFade);
+      gl.uniform1f(U(progQuad, 'uEmissive'), isHead ? (0.95 + kick * 0.14) * blink : 0.20 * blink);
       gl.drawArrays(gl.TRIANGLES, 0, quadVertCount);
     }
 

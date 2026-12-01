@@ -4,6 +4,7 @@ import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,10 +29,12 @@ import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Pause
@@ -52,6 +56,8 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -117,12 +123,18 @@ fun StudioScreen(
     onPickLrcFile: () -> Unit,
     onNudgeSync: (Double) -> Unit,
     onResetSync: () -> Unit,
+    onUpdateLyricCodeAndBadge: (lyricId: String, customCode: String, badgeText: String, badgeColor: String, useSquiggle: Boolean) -> Unit,
+    onUpdateWatermarkText: (String) -> Unit,
     onRenderOnAndroid: () -> Unit,
     onDispatchGitHub: () -> Unit,
     onPlaySavedVideo: (String) -> Unit,
     onOpenGitHubTab: () -> Unit
 ) {
     var showGuideDialog by remember { mutableStateOf(false) }
+    var editingLyricLineId by remember { mutableStateOf<String?>(null) }
+    var editingLineInitialCode by remember { mutableStateOf("") }
+    var editingLineNumberLabel by remember { mutableStateOf("") }
+    var showEditWatermarkDialog by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
 
     val clipPosSec = (state.audioPositionSec - state.startSec).coerceIn(0.0, state.durationSec.coerceAtLeast(1.0))
@@ -856,7 +868,7 @@ fun StudioScreen(
                     }
                 }
 
-                // Live VS Code Chained-Syntax Preview Card (exact style that will render!)
+                // Live VS Code Chained-Syntax Preview Card (tappable lines to edit code & notif!)
                 if (state.lyrics.isNotEmpty()) {
                     val previewLines = remember(
                         state.lyrics,
@@ -864,13 +876,27 @@ fun StudioScreen(
                         state.songTitle,
                         state.fnName,
                         state.fileName,
-                        state.durationSec
+                        state.durationSec,
+                        state.watermarkText
                     ) {
                         state.previewCodeLines
                     }
                     CodePreviewCard(
                         fileName = state.fileName,
-                        lines = previewLines
+                        lines = previewLines,
+                        onEditLine = { clicked ->
+                            val lid = clicked.lyricId ?: return@CodePreviewCard
+                            if (lid == ChoreographyCompiler.WATERMARK_LINE_ID) {
+                                showEditWatermarkDialog = true
+                            } else {
+                                val combinedCode = previewLines
+                                    .filter { it.lyricId == lid }
+                                    .joinToString("\n") { it.rawCodeText }
+                                editingLyricLineId = lid
+                                editingLineInitialCode = combinedCode
+                                editingLineNumberLabel = clicked.num
+                            }
+                        }
                     )
                 }
             }
@@ -983,7 +1009,7 @@ fun StudioScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     GuideStep("1. Pilih Lagu / Video Backsound", "Pilih potongan lagu (.mp3/.wav) atau video (.mp4) di tab Buat. Durasi dan judul terdeteksi otomatis.")
-                    GuideStep("2. Tempel Lirik LRC / Enhanced LRC", "Ketuk Tempel LRC (mendukung Enhanced LRC <mm:ss.xx> per-kata maupun LRC biasa). Lirik otomatis diubah menjadi kode TypeScript bergaya VS Code lengkap dengan error badge dan timing tepat per kata.")
+                    GuideStep("2. Tempel Lirik LRC & Edit Langsung", "Ketuk Tempel LRC (mendukung Enhanced LRC <mm:ss.xx> per-kata maupun LRC biasa). Jika ada codingan atau notif yang kurang pas, ketuk langsung barisnya di kotak Preview Kode untuk mengedit.")
                     GuideStep("3. Pilih Render di HP atau GitHub", "Ketuk Render Langsung di HP (Cepat) untuk render memakai GPU HP tanpa menunggu GitHub (~30 detik, langsung tersimpan ke Galeri), atau Render Cloud GitHub Actions untuk output 60fps TikTok HD di cloud.")
                 }
             },
@@ -991,6 +1017,44 @@ fun StudioScreen(
                 TextButton(onClick = { showGuideDialog = false }) {
                     Text("Mengerti", color = SyntaxBlue)
                 }
+            }
+        )
+    }
+
+    val editingLyric = remember(editingLyricLineId, state.lyrics) {
+        editingLyricLineId?.let { id -> state.lyrics.find { it.id == id } }
+    }
+    if (editingLyric != null) {
+        EditCodeAndNotifDialog(
+            lineNumberLabel = editingLineNumberLabel,
+            lyricText = editingLyric.text,
+            timestampLabel = LyricTimestampParser.formatTimestamp(editingLyric.startSec),
+            initialDisplayedCode = editingLineInitialCode,
+            initialCustomCode = editingLyric.customCode,
+            initialBadgeText = editingLyric.badgeText,
+            initialBadgeColor = editingLyric.badgeColor,
+            initialUseSquiggle = editingLyric.useSquiggle,
+            onDismiss = { editingLyricLineId = null },
+            onSave = { customCode, badgeText, badgeColor, useSquiggle ->
+                onUpdateLyricCodeAndBadge(
+                    editingLyric.id,
+                    customCode,
+                    badgeText,
+                    badgeColor,
+                    useSquiggle
+                )
+                editingLyricLineId = null
+            }
+        )
+    }
+
+    if (showEditWatermarkDialog) {
+        EditWatermarkDialog(
+            initialText = state.watermarkText,
+            onDismiss = { showEditWatermarkDialog = false },
+            onSave = { newWm ->
+                onUpdateWatermarkText(newWm)
+                showEditWatermarkDialog = false
             }
         )
     }
@@ -1067,7 +1131,8 @@ private fun GuideStep(title: String, body: String) {
 @Composable
 private fun CodePreviewCard(
     fileName: String,
-    lines: List<PreviewCodeLine>
+    lines: List<PreviewCodeLine>,
+    onEditLine: (PreviewCodeLine) -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -1122,22 +1187,66 @@ private fun CodePreviewCard(
             )
         }
 
+        // Subtle interactive edit hint banner
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(SyntaxBlue.copy(alpha = 0.08f))
+                .border(1.dp, SyntaxBlue.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Edit,
+                contentDescription = null,
+                tint = SyntaxBlue,
+                modifier = Modifier.size(12.dp)
+            )
+            Text(
+                text = "Ketuk baris kode di bawah untuk edit codingan atau notif langsung",
+                fontSize = 10.5.sp,
+                color = SyntaxBlue
+            )
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             lines.forEach { line ->
+                val isEditable = line.lyricId != null
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .then(
+                            if (line.isCustomized) {
+                                Modifier.background(SyntaxBlue.copy(alpha = 0.10f))
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .then(
+                            if (isEditable) {
+                                Modifier
+                                    .clickable { onEditLine(line) }
+                                    .testTag("preview_code_line_${line.num}")
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .padding(horizontal = 4.dp, vertical = 4.dp)
                 ) {
                     Text(
                         text = line.num,
                         fontFamily = JetBrainsMonoFamily,
                         fontSize = 10.sp,
-                        color = TextMuted.copy(alpha = 0.65f),
+                        color = if (line.isCustomized) SyntaxBlue else TextMuted.copy(alpha = 0.65f),
                         modifier = Modifier.width(18.dp)
                     )
 
@@ -1188,10 +1297,444 @@ private fun CodePreviewCard(
                                 .padding(horizontal = 6.dp, vertical = 1.dp)
                         )
                     }
+
+                    if (isEditable) {
+                        Icon(
+                            imageVector = Icons.Filled.Edit,
+                            contentDescription = "Edit baris ${line.num}",
+                            tint = if (line.isCustomized) SyntaxBlue else TextMuted.copy(alpha = 0.45f),
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun EditCodeAndNotifDialog(
+    lineNumberLabel: String,
+    lyricText: String,
+    timestampLabel: String,
+    initialDisplayedCode: String,
+    initialCustomCode: String,
+    initialBadgeText: String,
+    initialBadgeColor: String,
+    initialUseSquiggle: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (customCode: String, badgeText: String, badgeColor: String, useSquiggle: Boolean) -> Unit
+) {
+    var codeText by remember(initialDisplayedCode, initialCustomCode) {
+        mutableStateOf(initialCustomCode.ifBlank { initialDisplayedCode })
+    }
+    var isResetToAuto by remember { mutableStateOf(false) }
+    var badgeText by remember(initialBadgeText) { mutableStateOf(initialBadgeText) }
+    var badgeColor by remember(initialBadgeColor) {
+        mutableStateOf(
+            if (initialBadgeColor.equals("#e5c07b", ignoreCase = true)) "#e5c07b" else "#ff5370"
+        )
+    }
+    var useSquiggle by remember(initialUseSquiggle) { mutableStateOf(initialUseSquiggle) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceElevated,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Edit,
+                    contentDescription = null,
+                    tint = SyntaxBlue,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Edit Baris $lineNumberLabel",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Original lyric context
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(OledBlack)
+                        .border(1.dp, BorderHairline, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "LIRIK ASLI · $timestampLabel",
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 9.5.sp,
+                        color = SyntaxGold,
+                        letterSpacing = 0.6.sp
+                    )
+                    Text(
+                        text = lyricText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                // Editable Code Line
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Codingan Baris",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = SyntaxBlue
+                        )
+                        TextButton(
+                            onClick = {
+                                isResetToAuto = true
+                                codeText = ""
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.testTag("reset_auto_code_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = "Reset otomatis",
+                                tint = SyntaxGold,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Reset Otomatis", fontSize = 11.sp, color = SyntaxGold)
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = codeText,
+                        onValueChange = {
+                            codeText = it
+                            isResetToAuto = false
+                        },
+                        placeholder = {
+                            Text(
+                                text = if (isResetToAuto) "(Akan pakai codingan otomatis)" else "contoh: return itWill.neverBe(\"the cure\");",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 11.5.sp,
+                                color = TextMuted
+                            )
+                        },
+                        textStyle = TextStyle(
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                            color = TextPrimary
+                        ),
+                        minLines = 2,
+                        maxLines = 4,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = SyntaxBlue,
+                            unfocusedBorderColor = BorderHairline,
+                            focusedContainerColor = OledBlack,
+                            unfocusedContainerColor = OledBlack,
+                            cursorColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("edit_line_code_input")
+                    )
+                }
+
+                // Editable Diagnostic Badge / Notif
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Notif / Diagnostic Badge",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = SyntaxCrimson
+                    )
+                    OutlinedTextField(
+                        value = badgeText,
+                        onValueChange = { next ->
+                            val wasBlank = badgeText.isBlank()
+                            badgeText = next
+                            if (wasBlank && next.isNotBlank()) {
+                                useSquiggle = true
+                            } else if (next.isBlank()) {
+                                useSquiggle = false
+                            }
+                        },
+                        placeholder = {
+                            Text(
+                                text = "mis. ! Error: too long (kosongkan untuk hapus)",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 11.sp,
+                                color = TextMuted
+                            )
+                        },
+                        trailingIcon = {
+                            if (badgeText.isNotBlank()) {
+                                IconButton(
+                                    onClick = {
+                                        badgeText = ""
+                                        useSquiggle = false
+                                    },
+                                    modifier = Modifier.testTag("clear_badge_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Hapus notif",
+                                        tint = TextMuted,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 12.sp,
+                            color = TextPrimary
+                        ),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = SyntaxCrimson,
+                            unfocusedBorderColor = BorderHairline,
+                            focusedContainerColor = OledBlack,
+                            unfocusedContainerColor = OledBlack,
+                            cursorColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("edit_line_badge_input")
+                    )
+
+                    // Badge Color Selector (Red Error vs Yellow Warning)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val isRed = !badgeColor.equals("#e5c07b", ignoreCase = true)
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 40.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isRed) SyntaxCrimson.copy(alpha = 0.20f) else OledBlack)
+                                .border(
+                                    width = if (isRed) 1.5.dp else 1.dp,
+                                    color = if (isRed) SyntaxCrimson else BorderHairline,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .clickable { badgeColor = "#ff5370" }
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .testTag("badge_color_red_button"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(SyntaxCrimson)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Merah (Error)",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 11.sp,
+                                fontWeight = if (isRed) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isRed) SyntaxCrimson else TextSecondary
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 40.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (!isRed) SyntaxGold.copy(alpha = 0.20f) else OledBlack)
+                                .border(
+                                    width = if (!isRed) 1.5.dp else 1.dp,
+                                    color = if (!isRed) SyntaxGold else BorderHairline,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .clickable { badgeColor = "#e5c07b" }
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .testTag("badge_color_gold_button"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(SyntaxGold)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Kuning (Warn)",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 11.sp,
+                                fontWeight = if (!isRed) FontWeight.Bold else FontWeight.Normal,
+                                color = if (!isRed) SyntaxGold else TextSecondary
+                            )
+                        }
+                    }
+
+                    // Squiggle Underline Toggle
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(OledBlack)
+                            .border(1.dp, BorderHairline, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Garis Bawah Merah (Squiggle)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = "Garis bergelombang di bawah kata kunci",
+                                fontSize = 10.5.sp,
+                                color = TextMuted
+                            )
+                        }
+                        Switch(
+                            checked = useSquiggle,
+                            onCheckedChange = { useSquiggle = it },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = OledBlack,
+                                checkedTrackColor = SyntaxCrimson,
+                                uncheckedThumbColor = TextMuted,
+                                uncheckedTrackColor = SurfaceCard
+                            ),
+                            modifier = Modifier.testTag("toggle_squiggle_switch")
+                        )
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("cancel_code_edit_button")
+            ) {
+                Text("Batal", color = TextSecondary)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val trimmedCode = codeText.trim()
+                    val finalCustomCode = when {
+                        isResetToAuto || trimmedCode.isBlank() -> ""
+                        initialCustomCode.isBlank() && trimmedCode == initialDisplayedCode.trim() -> ""
+                        else -> trimmedCode
+                    }
+                    onSave(finalCustomCode, badgeText.trim(), badgeColor, useSquiggle)
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = SyntaxEmerald,
+                    contentColor = OledBlack
+                ),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.testTag("save_code_edit_button")
+            ) {
+                Text("Simpan", fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
+@Composable
+private fun EditWatermarkDialog(
+    initialText: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    var wmText by remember(initialText) { mutableStateOf(initialText) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceElevated,
+        title = {
+            Text("Edit Watermark", style = MaterialTheme.typography.titleMedium, color = SyntaxGold)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = wmText,
+                    onValueChange = { wmText = it },
+                    placeholder = {
+                        Text(
+                            text = "// ig:@rifandifp (kosongkan untuk hapus)",
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 11.5.sp,
+                            color = TextMuted
+                        )
+                    },
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 12.5.sp,
+                        color = TextPrimary
+                    ),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SyntaxGold,
+                        unfocusedBorderColor = BorderHairline,
+                        focusedContainerColor = OledBlack,
+                        unfocusedContainerColor = OledBlack,
+                        cursorColor = Color.White
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_watermark_input")
+                )
+                TextButton(
+                    onClick = { wmText = "// ig:@rifandifp" },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                ) {
+                    Text("Pakai Default (// ig:@rifandifp)", fontSize = 11.sp, color = SyntaxBlue)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Batal", color = TextSecondary)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(wmText.trim()) },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = SyntaxEmerald,
+                    contentColor = OledBlack
+                ),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.testTag("save_watermark_button")
+            ) {
+                Text("Simpan", fontWeight = FontWeight.Bold)
+            }
+        }
+    )
 }
 
 private fun previewColorFor(colorKey: String): Color = when (colorKey) {

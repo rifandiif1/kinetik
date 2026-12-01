@@ -108,7 +108,8 @@ data class LyricLine(
     val liveReplaceOld: String = "",
     val badgeText: String = "",
     val badgeColor: String = "#ff5370",
-    val isPauseComment: Boolean = false
+    val isPauseComment: Boolean = false,
+    val customCode: String = ""
 )
 
 data class MediaFileInfo(

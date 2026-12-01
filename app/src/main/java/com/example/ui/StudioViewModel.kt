@@ -79,7 +79,8 @@ data class StudioUiState(
     val pendingExtractedFileSave: ExtractedArtifactEntry? = null,
     val lastSavedVideoUri: String? = null,
     val lastSavedVideoName: String? = null,
-    val activeLocalRender: LocalRenderRequest? = null
+    val activeLocalRender: LocalRenderRequest? = null,
+    val watermarkText: String = "// ig:@rifandifp"
 ) {
     val mediaTotalDurationSec: Double
         get() = media?.durationSec?.takeIf { it > 1.0 } ?: durationSec
@@ -97,7 +98,8 @@ data class StudioUiState(
                 languageSkin = languageSkin,
                 durationSec = durationSec,
                 lyrics = lyrics,
-                lookConfig = lookConfig
+                lookConfig = lookConfig,
+                watermarkText = watermarkText
             )
         )
 }
@@ -122,6 +124,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private var autoCheckedRepoKey: String = ""
     private var userEditedTitle: Boolean = false
     private var userEditedArtist: Boolean = false
+
+    private data class LineEditOverride(
+        val customCode: String,
+        val badgeText: String,
+        val badgeColor: String,
+        val useSquiggle: Boolean
+    )
+
+    private val lineEditOverrides = mutableMapOf<String, LineEditOverride>()
+
+    private fun overrideKey(line: LyricLine): String =
+        line.text.trim().lowercase(Locale.US)
 
     init {
         viewModelScope.launch {
@@ -345,9 +359,23 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             else -> state.durationSec
         }
 
+        val mergedLines = parsed.lines.map { line ->
+            val ov = lineEditOverrides[overrideKey(line)]
+            if (ov != null) {
+                line.copy(
+                    customCode = ov.customCode,
+                    badgeText = ov.badgeText,
+                    badgeColor = ov.badgeColor,
+                    useSquiggle = ov.useSquiggle
+                )
+            } else {
+                line
+            }
+        }
+
         return state.copy(
             rawLrcText = rawText,
-            lyrics = parsed.lines,
+            lyrics = mergedLines,
             syncModeLabel = parsed.syncModeLabel,
             autoShiftSec = parsed.autoShiftSec,
             userNudgeSec = round2(userNudgeSec),
@@ -375,6 +403,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun clearRawLrc() {
+        lineEditOverrides.clear()
         _uiState.update { state ->
             state.copy(
                 rawLrcText = "",
@@ -382,6 +411,51 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 syncModeLabel = "",
                 autoShiftSec = 0.0,
                 userNudgeSec = 0.0
+            )
+        }
+    }
+
+    fun updateLyricCodeAndBadge(
+        lyricId: String,
+        customCode: String,
+        badgeText: String,
+        badgeColor: String,
+        useSquiggle: Boolean
+    ) {
+        val cleanCode = customCode.trim()
+        val cleanBadge = badgeText.trim()
+        val cleanColor = badgeColor.ifBlank { "#ff5370" }
+        _uiState.update { state ->
+            val updated = state.lyrics.map { line ->
+                if (line.id == lyricId) {
+                    lineEditOverrides[overrideKey(line)] = LineEditOverride(
+                        customCode = cleanCode,
+                        badgeText = cleanBadge,
+                        badgeColor = cleanColor,
+                        useSquiggle = useSquiggle
+                    )
+                    line.copy(
+                        customCode = cleanCode,
+                        badgeText = cleanBadge,
+                        badgeColor = cleanColor,
+                        useSquiggle = useSquiggle
+                    )
+                } else {
+                    line
+                }
+            }
+            state.copy(
+                lyrics = updated,
+                statusMessage = "Baris kode & notif diperbarui."
+            )
+        }
+    }
+
+    fun updateWatermarkText(text: String) {
+        _uiState.update {
+            it.copy(
+                watermarkText = text.trim(),
+                statusMessage = if (text.isBlank()) "Watermark disembunyikan." else "Watermark diperbarui."
             )
         }
     }
@@ -671,7 +745,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 languageSkin = s.languageSkin,
                 durationSec = s.durationSec,
                 lyrics = s.lyrics,
-                lookConfig = s.lookConfig
+                lookConfig = s.lookConfig,
+                watermarkText = s.watermarkText
             )
         )
     }
@@ -715,6 +790,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val skin = runCatching { LanguageSkin.valueOf(entity.languageSkin) }.getOrDefault(LanguageSkin.TYPESCRIPT)
         val preset = runCatching { CameraPreset.valueOf(entity.cameraPreset) }.getOrDefault(CameraPreset.BOLDER_BERANI)
         val restoredLyrics = LyricTimestampParser.fromJson(entity.lyricsJson)
+        lineEditOverrides.clear()
+        restoredLyrics.forEach { line ->
+            if (line.customCode.isNotBlank() || line.badgeText.isNotBlank() || line.useSquiggle) {
+                lineEditOverrides[overrideKey(line)] = LineEditOverride(
+                    customCode = line.customCode,
+                    badgeText = line.badgeText,
+                    badgeColor = line.badgeColor,
+                    useSquiggle = line.useSquiggle
+                )
+            }
+        }
         val restoredMedia = if (entity.mediaUri.isNotBlank()) {
             MediaFileInfo(
                 uriString = entity.mediaUri,

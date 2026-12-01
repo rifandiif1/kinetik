@@ -104,4 +104,95 @@ class EnhancedLrcAndCodeGenTest {
         assertEquals(0.44, trimmed.lines.first().startSec, 0.02)
         assertEquals(0.70, trimmed.lines.first().words[1].startSec, 0.02)
     }
+
+    @Test
+    fun closingPunctuationFinishesBrisklyBeforeNextLine() {
+        val parsed = LyricTimestampParser.parseAndAutoSync(
+            raw = sampleEnhancedLrc,
+            clipDurationSec = 44.0,
+            hasUploadedMedia = true,
+            userNudgeSec = 0.0
+        )
+        val compiledJs = ChoreographyCompiler.compile(
+            ChoreographyCompiler.CompileInput(
+                songTitle = "Heaven With You",
+                artistName = "Avenged Sevenfold",
+                fileName = "heavenWithYou.ts",
+                fnName = "avengedSevenfold",
+                languageSkin = LanguageSkin.TYPESCRIPT,
+                durationSec = 44.0,
+                lyrics = parsed.lines,
+                lookConfig = LookConfig()
+            )
+        )
+        // Inspect the `you` + `"` + `));` tokens on `ive.waited.soLong.justTo(come.hold("you"));`
+        val youMatch = Regex("""tok\('you', 'strGold', ([0-9.]+), ([0-9.]+)""").find(compiledJs)
+        val closeQuoteMatch = Regex("""tok\('you', 'strGold', [0-9.]+, [0-9.]+[^\n]*\n\s*tok\('\\"', 'strGold', ([0-9.]+), ([0-9.]+)\)""").find(compiledJs)
+        val closeParenMatch = Regex("""tok\('you', 'strGold', [0-9.]+, [0-9.]+[^\n]*\n\s*tok\('\\"', 'strGold', [0-9.]+, [0-9.]+\),\n\s*tok\('\)\);', 'punct', ([0-9.]+), ([0-9.]+)\)""").find(compiledJs)
+
+        assertTrue("Expected 'you' token", youMatch != null)
+        assertTrue("Expected closing quote after 'you'", closeQuoteMatch != null)
+        assertTrue("Expected closing )); after 'you'", closeParenMatch != null)
+
+        val youT0 = youMatch!!.groupValues[1].toDouble()
+        val youT1 = youMatch.groupValues[2].toDouble()
+        val closeT1 = closeParenMatch!!.groupValues[2].toDouble()
+
+        // "you" (3 chars) should type briskly (<= 0.30s), NOT stretch across the entire 1.3s gap!
+        assertTrue("Expected 'you' to type briskly, got ${youT1 - youT0}s", (youT1 - youT0) <= 0.30)
+        // `"` + `));` should finish within 0.12s right after 'you' finishes!
+        assertTrue("Expected )); to finish right after 'you', gap=${closeT1 - youT1}s", (closeT1 - youT1) <= 0.12)
+    }
+
+    @Test
+    fun customCodeAndNotifEditingAndWhiteCursorWorkEndToEnd() {
+        val parsed = LyricTimestampParser.parseAndAutoSync(
+            raw = sampleEnhancedLrc,
+            clipDurationSec = 44.0,
+            hasUploadedMedia = true,
+            userNudgeSec = 0.0
+        )
+        val editedLyrics = parsed.lines.mapIndexed { idx, line ->
+            if (idx == 0) {
+                line.copy(
+                    customCode = """return myHeart.keeps("holding on");""",
+                    badgeText = "! CustomWarn: stay",
+                    badgeColor = "#e5c07b",
+                    useSquiggle = true
+                )
+            } else {
+                line
+            }
+        }
+
+        val input = ChoreographyCompiler.CompileInput(
+            songTitle = "Heaven With You",
+            artistName = "Avenged Sevenfold",
+            fileName = "heavenWithYou.ts",
+            fnName = "avengedSevenfold",
+            languageSkin = LanguageSkin.TYPESCRIPT,
+            durationSec = 44.0,
+            lyrics = editedLyrics,
+            lookConfig = LookConfig()
+        )
+
+        val preview = ChoreographyCompiler.buildPreviewLines(input)
+        val editedPreview = preview.firstOrNull { it.lyricId == editedLyrics[0].id }
+        assertTrue("Edited preview line should exist", editedPreview != null)
+        assertTrue("Edited preview line should be marked customized", editedPreview!!.isCustomized)
+        assertEquals("""return myHeart.keeps("holding on");""", editedPreview.rawCodeText)
+        assertEquals("! CustomWarn: stay", editedPreview.badgeText)
+        assertEquals("#e5c07b", editedPreview.badgeColor)
+        assertTrue("Squiggle span should cover quoted string", editedPreview.squiggleStartCol != null && editedPreview.squiggleEndCol != null)
+        assertTrue("Keyword 'return' should be syntax-colored as kw", editedPreview.tokens.any { it.text == "return" && it.colorKey == "kw" })
+        assertTrue("Method 'keeps' should be syntax-colored as fn", editedPreview.tokens.any { it.text == "keeps" && it.colorKey == "fn" })
+        assertTrue("Quoted string should be syntax-colored as strGold", editedPreview.tokens.any { it.text == "\"holding on\"" && it.colorKey == "strGold" })
+
+        val compiledJs = ChoreographyCompiler.compile(input)
+        assertTrue("Compiled JS should include custom badge", compiledJs.contains("! CustomWarn: stay"))
+        assertTrue("Compiled JS should include custom code token", compiledJs.contains("tok('keeps', 'fn'"))
+        assertTrue("Cursor color should be white #ffffff", compiledJs.contains("cursorColor: '#ffffff'"))
+        assertFalse("Should not emit colored cursorColor", compiledJs.contains("cursorColor: '#61afef'"))
+        assertFalse("Should not emit red cursorColor", compiledJs.contains("cursorColor: '#ff5370'"))
+    }
 }

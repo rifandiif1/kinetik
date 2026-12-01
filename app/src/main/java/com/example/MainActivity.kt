@@ -301,6 +301,8 @@ private fun KinetiCodeApp(
                                 },
                                 onNudgeSync = vm::nudgeSyncOffset,
                                 onResetSync = vm::resetSyncOffset,
+                                onUpdateLyricCodeAndBadge = vm::updateLyricCodeAndBadge,
+                                onUpdateWatermarkText = vm::updateWatermarkText,
                                 onRenderOnAndroid = vm::startLocalAndroidRender,
                                 onDispatchGitHub = {
                                     if (!state.githubConfig.isComplete) {

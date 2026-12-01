@@ -703,6 +703,7 @@ object LyricTimestampParser {
                     put("badgeText", l.badgeText)
                     put("badgeColor", l.badgeColor)
                     put("isPauseComment", l.isPauseComment)
+                    if (l.customCode.isNotBlank()) put("customCode", l.customCode)
                     if (l.words.isNotEmpty()) {
                         val wArr = JSONArray()
                         for (w in l.words) {
@@ -752,7 +753,8 @@ object LyricTimestampParser {
                     liveReplaceOld = obj.optString("liveReplaceOld", ""),
                     badgeText = obj.optString("badgeText", ""),
                     badgeColor = obj.optString("badgeColor", "#ff5370").ifBlank { "#ff5370" },
-                    isPauseComment = obj.optBoolean("isPauseComment", false)
+                    isPauseComment = obj.optBoolean("isPauseComment", false),
+                    customCode = obj.optString("customCode", "")
                 )
             }
         }.getOrDefault(emptyList())

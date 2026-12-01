@@ -23,12 +23,16 @@ data class PreviewCodeLine(
     val badgeText: String? = null,
     val badgeColor: String = "#ff5370",
     val squiggleStartCol: Int? = null,
-    val squiggleEndCol: Int? = null
+    val squiggleEndCol: Int? = null,
+    val lyricId: String? = null,
+    val rawCodeText: String = "",
+    val isCustomized: Boolean = false
 )
 
 object ChoreographyCompiler {
 
     private const val MAX_SAFE_COLUMNS = 52
+    const val WATERMARK_LINE_ID = "__watermark__"
 
     data class CompileInput(
         val songTitle: String,
@@ -38,7 +42,8 @@ object ChoreographyCompiler {
         val languageSkin: LanguageSkin,
         val durationSec: Double,
         val lyrics: List<LyricLine>,
-        val lookConfig: LookConfig
+        val lookConfig: LookConfig,
+        val watermarkText: String = "// ig:@rifandifp"
     )
 
     private data class CodeTokenSpec(
@@ -77,7 +82,9 @@ object ChoreographyCompiler {
         val badgeColor: String = "#ff5370",
         val badgeT: Double? = null,
         val startT: Double,
-        val endT: Double
+        val endT: Double,
+        val lyricId: String? = null,
+        val isCustomized: Boolean = false
     )
 
     fun sanitizeSlug(input: String): String {
@@ -126,7 +133,8 @@ object ChoreographyCompiler {
     fun buildPreviewLines(input: CompileInput): List<PreviewCodeLine> {
         val specs = buildCodeLineSpecs(input)
         return specs.map { spec ->
-            val totalLen = spec.indent + spec.tokens.sumOf { it.text.length }
+            val rawCode = spec.tokens.joinToString("") { it.text }
+            val totalLen = spec.indent + rawCode.length
             PreviewCodeLine(
                 num = spec.num,
                 indent = spec.indent,
@@ -136,7 +144,10 @@ object ChoreographyCompiler {
                 badgeText = spec.badgeText,
                 badgeColor = spec.badgeColor,
                 squiggleStartCol = spec.squiggleStartChar,
-                squiggleEndCol = spec.squiggleEndChar
+                squiggleEndCol = spec.squiggleEndChar,
+                lyricId = spec.lyricId,
+                rawCodeText = rawCode,
+                isCustomized = spec.isCustomized
             )
         }
     }
@@ -429,7 +440,7 @@ object ChoreographyCompiler {
                 num = "01",
                 indent = 0,
                 tokens = headerTokens,
-                cursorColor = skin.accentCol,
+                cursorColor = "#ffffff",
                 startT = 0.0,
                 endT = headerEnd
             )
@@ -475,13 +486,7 @@ object ChoreographyCompiler {
                     )
                 }
 
-                val cursorHex = when {
-                    lyric.isPauseComment -> "#5c6370"
-                    lyric.useSquiggle && lyric.badgeColor.equals("#e5c07b", true) -> "#e5c07b"
-                    lyric.isHero || lyric.useSquiggle -> "#ff5370"
-                    spokenOrder % 2 == 0 -> "#61afef"
-                    else -> "#e5a96c"
-                }
+                val cursorHex = "#ffffff"
 
                 val methodCol = synth.methodEndCol
                 val useAc = !lyric.isPauseComment &&
@@ -519,35 +524,44 @@ object ChoreographyCompiler {
                         badgeColor = lyric.badgeColor.ifBlank { "#ff5370" },
                         badgeT = if (badgeTxt != null) (synth.endT - 0.08).coerceAtLeast(synth.startT + 0.15) else null,
                         startT = synth.startT,
-                        endT = synth.endT
+                        endT = synth.endT,
+                        lyricId = lyric.id,
+                        isCustomized = lyric.customCode.isNotBlank()
                     )
                 )
             }
 
-            // Slip inline watermark comment `// ig:@rifandifp` right between lyric lines (matching screenshot line 06!)
-            if (!watermarkInserted && !lyric.isPauseComment && spokenOrder == watermarkAfterSpoken) {
+            // Slip inline watermark comment (default `// ig:@rifandifp`) right between lyric lines
+            val wmTrimmed = input.watermarkText.trim()
+            if (!watermarkInserted && wmTrimmed.isNotBlank() && !lyric.isPauseComment && spokenOrder == watermarkAfterSpoken) {
                 val curEnd = specs.lastOrNull()?.endT ?: lyric.endSec
                 val nextStart = sortedLyrics.getOrNull(idx + 1)?.startSec ?: (curEnd + 0.55)
                 val gap = nextStart - curEnd
                 val wmT0 = if (gap >= 0.30) curEnd + 0.06 else max(curEnd - 0.12, lyric.startSec + 0.15)
                 val wmT1 = if (gap >= 0.30) min(nextStart - 0.06, wmT0 + 0.32) else (wmT0 + 0.20)
                 val wmPrefix = if (skin == LanguageSkin.PYTHON) "# " else "// "
+                val wmFinalText = if (wmTrimmed.startsWith("//") || wmTrimmed.startsWith("#")) {
+                    wmTrimmed
+                } else {
+                    "$wmPrefix$wmTrimmed"
+                }
                 specs.add(
                     CodeLineSpec(
                         num = String.format(Locale.US, "%02d", lineCounter++),
                         indent = 2,
                         tokens = listOf(
                             CodeTokenSpec(
-                                text = "${wmPrefix}ig:@rifandifp",
+                                text = wmFinalText,
                                 color = "comment",
                                 t0 = max(0.0, wmT0),
                                 t1 = max(wmT0 + 0.16, wmT1),
                                 italic = true
                             )
                         ),
-                        cursorColor = "#5c6370",
+                        cursorColor = "#ffffff",
                         startT = max(0.0, wmT0),
-                        endT = max(wmT0 + 0.16, wmT1)
+                        endT = max(wmT0 + 0.16, wmT1),
+                        lyricId = WATERMARK_LINE_ID
                     )
                 )
                 watermarkInserted = true
@@ -567,7 +581,7 @@ object ChoreographyCompiler {
                 num = String.format(Locale.US, "%02d", lineCounter),
                 indent = 0,
                 tokens = listOf(closeToken),
-                cursorColor = skin.accentCol,
+                cursorColor = "#ffffff",
                 startT = closeT0,
                 endT = closeT1
             )
