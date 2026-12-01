@@ -76,11 +76,12 @@ jobs:
           PAT_FALLBACK: ${{ secrets.GITHUB_PAT }}
         run: |
           TOKEN="${PAT_PRIMARY:-$PAT_FALLBACK}"
+          TOKEN_VALUE="${TOKEN:-YOUR_GITHUB_PAT}"
           cat <<EOF > .env
           GITHUB_OWNER=${{ github.repository_owner }}
           GITHUB_REPO=${{ github.event.repository.name }}
           GITHUB_BRANCH=${{ github.ref_name }}
-          GITHUB_PAT=${TOKEN}
+          GITHUB_PAT=${TOKEN_VALUE}
           EOF
           echo "Auto-bound APK ke repo: ${{ github.repository_owner }}/${{ github.event.repository.name }} (${{ github.ref_name }})"
           if [ -n "$TOKEN" ]; then
