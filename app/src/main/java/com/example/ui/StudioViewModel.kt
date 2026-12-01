@@ -27,6 +27,7 @@ import com.example.domain.ChoreographyCompiler
 import com.example.domain.LocalZipExporter
 import com.example.domain.LyricTimestampParser
 import com.example.domain.PreviewCodeLine
+import com.example.ui.components.LivePreviewRequest
 import com.example.ui.components.LocalRenderRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -80,6 +81,7 @@ data class StudioUiState(
     val lastSavedVideoUri: String? = null,
     val lastSavedVideoName: String? = null,
     val activeLocalRender: LocalRenderRequest? = null,
+    val activeLivePreview: LivePreviewRequest? = null,
     val watermarkText: String = "// ig:@rifandifp"
 ) {
     val mediaTotalDurationSec: Double
@@ -387,7 +389,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             durationSec = resolvedDuration,
             lookConfig = state.lookConfig.copy(
                 cameraPreset = autoCamera,
-                fps = 60,
+                fps = state.lookConfig.fps.takeIf { it == 60 || it == 120 } ?: 120,
                 makeTiktokHd = true,
                 darkFx = 1.0f,
                 monitorFx = 1.0f,
@@ -908,6 +910,42 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun updateRenderFps(fps: Int) {
+        val safeFps = if (fps >= 120) 120 else 60
+        _uiState.update { it.copy(lookConfig = it.lookConfig.copy(fps = safeFps)) }
+    }
+
+    fun updatePreferFast720p(fast720p: Boolean) {
+        _uiState.update { it.copy(lookConfig = it.lookConfig.copy(preferFast720p = fast720p)) }
+    }
+
+    fun openLivePreview() {
+        val s = _uiState.value
+        if (s.lyrics.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Tempel lirik LRC dulu untuk melihat preview animasi 3D.") }
+            return
+        }
+        stopAudioPlayback()
+        val choreographyJs = compileCurrentChoreography()
+        _uiState.update {
+            it.copy(
+                activeLivePreview = LivePreviewRequest(
+                    songTitle = s.songTitle.ifBlank { s.media?.displayName?.substringBeforeLast('.') ?: "KinetiCode Preview" },
+                    mediaUriString = s.media?.uriString,
+                    startSec = s.startSec,
+                    durationSec = s.durationSec.coerceAtLeast(3.0),
+                    choreographyJs = choreographyJs,
+                    targetFps = s.lookConfig.fps
+                ),
+                errorMessage = null
+            )
+        }
+    }
+
+    fun closeLivePreview() {
+        _uiState.update { it.copy(activeLivePreview = null) }
+    }
+
     fun startLocalAndroidRender() {
         val s = _uiState.value
         val media = s.media
@@ -926,6 +964,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val choreographyJs = compileCurrentChoreography()
         _uiState.update {
             it.copy(
+                activeLivePreview = null,
                 activeLocalRender = LocalRenderRequest(
                     slug = slug,
                     songTitle = s.songTitle.ifBlank { "KinetiCode" },
@@ -933,7 +972,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     startSec = s.startSec,
                     durationSec = s.durationSec.coerceAtLeast(3.0),
                     choreographyJs = choreographyJs,
-                    fps = 30
+                    fps = s.lookConfig.fps,
+                    preferFast720p = s.lookConfig.preferFast720p
                 ),
                 errorMessage = null,
                 statusMessage = null
@@ -1028,7 +1068,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 jobJson = jobJson,
                 startSec = s.startSec,
                 durationSec = s.durationSec,
-                fps = 60,
+                fps = s.lookConfig.fps,
                 makeTiktokHd = true,
                 onProgress = { msg -> _uiState.update { it.copy(busyMessage = msg) } }
             )

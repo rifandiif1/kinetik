@@ -127,7 +127,8 @@ data class LookConfig(
     val blurAmount: Float = 1.4f,
     val monitorFx: Float = 1.0f,
     val darkFx: Float = 1.0f,
-    val fps: Int = 60,
+    val fps: Int = 120,
+    val preferFast720p: Boolean = false,
     val makeTiktokHd: Boolean = true,
     val scrollKeepRow: Int = 14,
     val highlightWord: String = ""

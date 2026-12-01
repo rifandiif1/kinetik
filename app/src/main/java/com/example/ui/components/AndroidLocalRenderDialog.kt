@@ -77,12 +77,15 @@ import com.example.ui.theme.TextSecondary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -93,7 +96,8 @@ data class LocalRenderRequest(
     val startSec: Double = 0.0,
     val durationSec: Double,
     val choreographyJs: String,
-    val fps: Int = 30
+    val fps: Int = 120,
+    val preferFast720p: Boolean = false
 )
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -119,14 +123,13 @@ fun AndroidLocalRenderDialog(
     }
 
     val engineReadyDeferred = remember { CompletableDeferred<Double>() }
-    val bridgeLock = remember { Any() }
-    var pendingFrameIdx by remember { mutableStateOf(-1) }
-    var pendingFrameDeferred by remember { mutableStateOf<CompletableDeferred<ByteArray>?>(null) }
+    val frameChannel = remember { Channel<ByteArray>(capacity = 4) }
+    val cancelledFlag = remember { AtomicBoolean(false) }
 
     var syncedChoreography by remember { mutableStateOf(request.choreographyJs) }
     var envelopesJson by remember { mutableStateOf("{}") }
-    var renderWidth by remember { mutableStateOf(1080) }
-    var renderHeight by remember { mutableStateOf(1920) }
+    var renderWidth by remember { mutableStateOf(if (request.preferFast720p) 720 else 1080) }
+    var renderHeight by remember { mutableStateOf(if (request.preferFast720p) 1280 else 1920) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var readyToLoadWebView by remember { mutableStateOf(false) }
 
@@ -143,37 +146,35 @@ fun AndroidLocalRenderDialog(
                 if (!engineReadyDeferred.isCompleted) {
                     engineReadyDeferred.completeExceptionally(err)
                 }
-                synchronized(bridgeLock) {
-                    pendingFrameDeferred?.completeExceptionally(err)
-                    pendingFrameDeferred = null
+                frameChannel.close(err)
+            }
+
+            @JavascriptInterface
+            fun onFrameData(frameIdx: Int, base64Jpeg: String): Boolean {
+                if (cancelledFlag.get()) return false
+                return try {
+                    val bytes = Base64.decode(base64Jpeg, Base64.DEFAULT)
+                    runBlocking { frameChannel.send(bytes) }
+                    !cancelledFlag.get()
+                } catch (_: Throwable) {
+                    false
                 }
             }
 
             @JavascriptInterface
-            fun onFrameData(frameIdx: Int, base64Jpeg: String) {
-                val def = synchronized(bridgeLock) {
-                    if (pendingFrameIdx == frameIdx) {
-                        val d = pendingFrameDeferred
-                        pendingFrameDeferred = null
-                        d
-                    } else null
-                }
-                if (def != null) {
-                    try {
-                        val bytes = Base64.decode(base64Jpeg, Base64.DEFAULT)
-                        def.complete(bytes)
-                    } catch (e: Throwable) {
-                        def.completeExceptionally(e)
-                    }
-                }
+            fun onAllFramesSent() {
+                frameChannel.close()
             }
         }
     }
 
     DisposableEffect(Unit) {
         onDispose {
+            cancelledFlag.set(true)
+            frameChannel.close(CancellationException("Dialog ditutup."))
             webViewRef?.let { wv ->
                 runCatching {
+                    wv.evaluateJavascript("window.__cancelRender = true;", null)
                     wv.stopLoading()
                     wv.removeJavascriptInterface("AndroidRenderBridge")
                     wv.destroy()
@@ -186,7 +187,7 @@ fun AndroidLocalRenderDialog(
     LaunchedEffect(request) {
         val workDir = File(context.cacheDir, "android_local_render").apply { mkdirs() }
         val videoOnlyFile = File(workDir, "video_only.mp4")
-        val finalMp4File = File(workDir, "${request.slug}_kineticode_android.mp4")
+        val finalMp4File = File(workDir, "${request.slug}_kineticode_${request.fps}fps.mp4")
         var encoder: AndroidVideoEncoder? = null
 
         try {
@@ -205,20 +206,24 @@ fun AndroidLocalRenderDialog(
                 .replace(Regex("""bpm:\s*[0-9.]+"""), "bpm: ${String.format(Locale.US, "%.2f", audioResult.bpm)}")
                 .replace(Regex("""beatPhase:\s*[0-9.]+"""), "beatPhase: ${String.format(Locale.US, "%.4f", audioResult.beatPhase)}")
 
-            // 2. Start Hardware H.264 MediaCodec encoder
-            phaseText = "Menyiapkan encoder H.264 perangkat..."
-            val enc = AndroidVideoEncoder(outputVideoOnlyFile = videoOnlyFile, fps = request.fps)
+            // 2. Start Turbo Hardware H.264 MediaCodec encoder (120fps / 60fps + GPU lockHardwareCanvas)
+            phaseText = "Menyiapkan encoder H.264 (${request.fps}fps)..."
+            val enc = AndroidVideoEncoder(
+                outputVideoOnlyFile = videoOnlyFile,
+                fps = request.fps,
+                preferredFast720p = request.preferFast720p
+            )
             withContext(Dispatchers.IO) { enc.start() }
             encoder = enc
             renderWidth = enc.actualWidth
             renderHeight = enc.actualHeight
+            val actualFps = enc.actualFps
 
             // 3. Load WebGL2 3D VS Code engine in live WebView
             phaseText = "Memuat engine 3D OLED WebGL2..."
-            detailText = "${renderWidth}×${renderHeight} @ ${request.fps}fps · BPM ${audioResult.bpm.roundToInt()}"
+            detailText = "${renderWidth}×${renderHeight} @ ${actualFps}fps · BPM ${audioResult.bpm.roundToInt()}"
             readyToLoadWebView = true
 
-            // Wait for WebView to mount and load URL
             var waitTries = 0
             while (webViewRef == null && waitTries < 80) {
                 kotlinx.coroutines.delay(50)
@@ -233,55 +238,57 @@ fun AndroidLocalRenderDialog(
                 engineReadyDeferred.await()
             }
 
-            // 4. Deterministic GPU frame-by-frame capture -> MediaCodec
-            val totalFrames = (request.durationSec * request.fps).roundToInt().coerceAtLeast(request.fps * 3)
+            // 4. Pipelined Turbo Render: JS WebGL2 GPU produces frames continuously while MediaCodec encodes in parallel!
+            val totalFrames = (request.durationSec * actualFps).roundToInt().coerceAtLeast(actualFps * 3)
             val startWallMs = System.currentTimeMillis()
-            phaseText = "Merender 3D OLED di GPU HP..."
+            phaseText = "Render Turbo GPU ${actualFps}fps..."
 
-            for (frame in 0 until totalFrames) {
-                if (!isActive) throw CancellationException("Render dibatalkan.")
-                val timeSec = frame.toDouble() / request.fps.toDouble()
+            withContext(Dispatchers.Main) {
+                wv.evaluateJavascript(
+                    "window.__startFastRender($totalFrames, $actualFps)",
+                    null
+                )
+            }
 
-                val frameDef = CompletableDeferred<ByteArray>()
-                synchronized(bridgeLock) {
-                    pendingFrameIdx = frame
-                    pendingFrameDeferred = frameDef
-                }
-
-                withContext(Dispatchers.Main) {
-                    wv.evaluateJavascript(
-                        "window.__renderFrame($frame, ${String.format(Locale.US, "%.5f", timeSec)})",
-                        null
-                    )
-                }
-
-                val jpegBytes = withTimeout(15_000L) { frameDef.await() }
-                withContext(Dispatchers.Default) {
+            var encodedCount = 0
+            withContext(Dispatchers.Default) {
+                for (jpegBytes in frameChannel) {
+                    if (!isActive || cancelledFlag.get()) {
+                        throw CancellationException("Render dibatalkan.")
+                    }
                     enc.encodeJpegFrame(jpegBytes)
-                }
+                    encodedCount++
 
-                val doneCount = frame + 1
-                progress = doneCount.toFloat() / totalFrames.toFloat()
-                if (doneCount == 1 || doneCount % 6 == 0 || doneCount == totalFrames) {
-                    val elapsedSec = max(0.1, (System.currentTimeMillis() - startWallMs) / 1000.0)
-                    val renderFps = doneCount / elapsedSec
-                    val remainSec = ((totalFrames - doneCount) / max(0.5, renderFps)).roundToInt()
-                    val pct = (progress * 100f).roundToInt()
-                    phaseText = "Render GPU HP: $pct% ($doneCount/$totalFrames)"
-                    detailText = String.format(
-                        Locale.US,
-                        "%.1f fps · sisa ~%ds · %dx%d",
-                        renderFps,
-                        remainSec,
-                        renderWidth,
-                        renderHeight
-                    )
+                    if (encodedCount == 1 || encodedCount % 8 == 0 || encodedCount == totalFrames) {
+                        val elapsedSec = max(0.1, (System.currentTimeMillis() - startWallMs) / 1000.0)
+                        val renderFps = encodedCount / elapsedSec
+                        val remainSec = ((totalFrames - encodedCount) / max(0.5, renderFps)).roundToInt()
+                        val p = encodedCount.toFloat() / totalFrames.toFloat()
+                        val pct = (p * 100f).roundToInt().coerceIn(0, 100)
+                        withContext(Dispatchers.Main) {
+                            progress = p
+                            phaseText = "Render Turbo ${actualFps}fps: $pct% ($encodedCount/$totalFrames)"
+                            detailText = String.format(
+                                Locale.US,
+                                "%.1f fps · sisa ~%ds · %dx%d",
+                                renderFps,
+                                remainSec,
+                                renderWidth,
+                                renderHeight
+                            )
+                        }
+                    }
                 }
+            }
+
+            if (cancelledFlag.get()) throw CancellationException("Render dibatalkan.")
+            if (encodedCount < totalFrames) {
+                error("Render terhenti di frame $encodedCount/$totalFrames.")
             }
 
             // 5. Finalize H.264 & mux with original AAC audio
             phaseText = "Menggabungkan video & audio..."
-            detailText = "Menyusun MP4 dengan sinkronisasi audio penuh"
+            detailText = "Menyusun MP4 ${actualFps}fps dengan sinkronisasi audio penuh"
             withContext(Dispatchers.IO) {
                 enc.finish()
                 encoder = null
@@ -299,7 +306,7 @@ fun AndroidLocalRenderDialog(
 
             // 6. Save directly to Gallery (Movies/KinetiCode/) on Android 10+, or pass cache path for SAF fallback
             phaseText = "Menyimpan ke Galeri (Movies/KinetiCode)..."
-            val outName = "${request.slug}_kineticode_hd.mp4"
+            val outName = "${request.slug}_kineticode_${actualFps}fps.mp4"
             val galleryUri = withContext(Dispatchers.IO) {
                 MultiConnectionTransfer.saveVideoToMediaStore(context, finalMp4File, outName)
             }
@@ -311,10 +318,14 @@ fun AndroidLocalRenderDialog(
                 onCompleted(null, outName, finalMp4File.absolutePath)
             }
         } catch (ce: CancellationException) {
+            cancelledFlag.set(true)
+            frameChannel.close(ce)
             encoder?.release()
             runCatching { videoOnlyFile.delete() }
             onDismissCancelled()
         } catch (e: Throwable) {
+            cancelledFlag.set(true)
+            frameChannel.close(e)
             encoder?.release()
             runCatching { videoOnlyFile.delete() }
             onFailed(e.message ?: "Gagal merender video di HP.")
@@ -347,7 +358,7 @@ fun AndroidLocalRenderDialog(
                 Icon(Icons.Filled.Memory, contentDescription = null, tint = SyntaxEmerald, modifier = Modifier.size(20.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "RENDER LANGSUNG DI HP",
+                        text = "RENDER TURBO GPU (${request.fps} FPS)",
                         fontFamily = JetBrainsMonoFamily,
                         fontSize = 10.sp,
                         color = SyntaxEmerald,
@@ -488,7 +499,12 @@ fun AndroidLocalRenderDialog(
             }
 
             OutlinedButton(
-                onClick = onDismissCancelled,
+                onClick = {
+                    cancelledFlag.set(true)
+                    webViewRef?.evaluateJavascript("window.__cancelRender = true;", null)
+                    frameChannel.close(CancellationException("Dibatalkan oleh pengguna."))
+                    onDismissCancelled()
+                },
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = SyntaxCrimson),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
@@ -521,6 +537,7 @@ private fun buildAndroidRenderHtml(width: Int, height: Int): String = """
 
     const canvas = document.getElementById('stage');
     let engine = null;
+    window.__cancelRender = false;
 
     window.addEventListener('error', (ev) => {
       if (window.AndroidRenderBridge) {
@@ -535,15 +552,32 @@ private fun buildAndroidRenderHtml(width: Int, height: Int): String = """
       engine.resetState();
       engine.renderAtTime(0);
 
-      window.__renderFrame = (frameIdx, timeSec) => {
-        try {
-          engine.renderAtTime(timeSec);
-          const url = canvas.toDataURL('image/jpeg', 0.94);
-          const b64 = url.slice(url.indexOf(',') + 1);
-          window.AndroidRenderBridge.onFrameData(frameIdx, b64);
-        } catch (err) {
-          window.AndroidRenderBridge.onEngineError(String(err?.message || err));
-        }
+      // Zero-IPC pipelined render loop: yields every 3 frames so UI stays responsive while GPU + MediaCodec run in parallel
+      window.__startFastRender = (totalFrames, fps) => {
+        let frame = 0;
+        const invFps = 1.0 / fps;
+        const stepBatch = () => {
+          try {
+            const batchEnd = Math.min(totalFrames, frame + 3);
+            while (frame < batchEnd) {
+              if (window.__cancelRender) return;
+              engine.renderAtTime(frame * invFps);
+              const url = canvas.toDataURL('image/jpeg', 0.88);
+              const b64 = url.slice(url.indexOf(',') + 1);
+              const keepGoing = window.AndroidRenderBridge.onFrameData(frame, b64);
+              if (!keepGoing) return;
+              frame++;
+            }
+            if (frame < totalFrames && !window.__cancelRender) {
+              setTimeout(stepBatch, 0);
+            } else if (!window.__cancelRender) {
+              window.AndroidRenderBridge.onAllFramesSent();
+            }
+          } catch (err) {
+            window.AndroidRenderBridge.onEngineError(String(err?.message || err));
+          }
+        };
+        setTimeout(stepBatch, 0);
       };
 
       window.AndroidRenderBridge.onEngineReady(Number(engine.meta?.duration || 30));

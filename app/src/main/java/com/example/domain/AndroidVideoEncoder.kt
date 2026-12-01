@@ -21,11 +21,14 @@ import java.nio.ByteBuffer
  */
 class AndroidVideoEncoder(
     private val outputVideoOnlyFile: File,
-    val fps: Int = 30
+    val fps: Int = 120,
+    val preferredFast720p: Boolean = false
 ) {
     var actualWidth: Int = 1080
         private set
     var actualHeight: Int = 1920
+        private set
+    var actualFps: Int = fps
         private set
 
     private var encoder: MediaCodec? = null
@@ -35,35 +38,69 @@ class AndroidVideoEncoder(
     private var muxerStarted: Boolean = false
     private var encodedFrameCount: Long = 0L
     private val bufferInfo = MediaCodec.BufferInfo()
-    private val drawPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+    private val drawPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private var reusableBitmap: android.graphics.Bitmap? = null
+    private val decodeOpts = BitmapFactory.Options().apply {
+        inMutable = true
+        inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+    }
+
+    private data class EncoderProfile(
+        val width: Int,
+        val height: Int,
+        val fps: Int,
+        val bitrate: Int
+    )
 
     fun start() {
         if (outputVideoOnlyFile.exists()) outputVideoOnlyFile.delete()
 
-        val candidates = listOf(
-            Triple(1080, 1920, 12_000_000),
-            Triple(720, 1280, 8_000_000)
-        )
+        val targetFps = fps.coerceIn(30, 120)
+        val candidates = buildList {
+            if (preferredFast720p) {
+                if (targetFps >= 120) {
+                    add(EncoderProfile(720, 1280, 120, 12_000_000))
+                }
+                add(EncoderProfile(720, 1280, minOf(targetFps, 60), 8_500_000))
+                add(EncoderProfile(720, 1280, 30, 7_000_000))
+            } else {
+                if (targetFps >= 120) {
+                    add(EncoderProfile(1080, 1920, 120, 20_000_000))
+                    add(EncoderProfile(720, 1280, 120, 12_000_000))
+                }
+                add(EncoderProfile(1080, 1920, minOf(targetFps, 60), 14_000_000))
+                add(EncoderProfile(720, 1280, minOf(targetFps, 60), 8_500_000))
+                add(EncoderProfile(720, 1280, 30, 7_000_000))
+            }
+        }.distinct()
 
         var lastErr: Throwable? = null
-        for ((w, h, bitrate) in candidates) {
+        for (prof in candidates) {
             try {
-                val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
+                val format = MediaFormat.createVideoFormat(
+                    MediaFormat.MIMETYPE_VIDEO_AVC,
+                    prof.width,
+                    prof.height
+                ).apply {
                     setInteger(
                         MediaFormat.KEY_COLOR_FORMAT,
                         MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
                     )
-                    setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-                    setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                    setInteger(MediaFormat.KEY_BIT_RATE, prof.bitrate)
+                    setInteger(MediaFormat.KEY_FRAME_RATE, prof.fps)
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                    // Request maximum offline encoding throughput from hardware MediaCodec
+                    runCatching { setInteger(MediaFormat.KEY_PRIORITY, 0) }
+                    runCatching { setInteger(MediaFormat.KEY_OPERATING_RATE, maxOf(prof.fps * 2, 240)) }
                 }
                 val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
                 codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 val surf = codec.createInputSurface()
                 codec.start()
 
-                actualWidth = w
-                actualHeight = h
+                actualWidth = prof.width
+                actualHeight = prof.height
+                actualFps = prof.fps
                 encoder = codec
                 inputSurface = surf
                 muxer = MediaMuxer(
@@ -84,19 +121,35 @@ class AndroidVideoEncoder(
 
     fun encodeJpegFrame(jpegBytes: ByteArray) {
         val surface = inputSurface ?: error("Encoder belum dimulai.")
-        val bitmap = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
-            ?: error("Gagal decode frame render.")
+        // Reuse existing decoded Bitmap buffer across frames to eliminate GC pauses!
+        decodeOpts.inBitmap = reusableBitmap
+        val bitmap = try {
+            BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, decodeOpts)
+        } catch (_: IllegalArgumentException) {
+            decodeOpts.inBitmap = null
+            BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, decodeOpts)
+        } ?: error("Gagal decode frame render.")
+
+        if (bitmap !== reusableBitmap) {
+            reusableBitmap?.recycle()
+            reusableBitmap = bitmap
+        }
+
+        val canvas = try {
+            surface.lockHardwareCanvas()
+        } catch (_: Throwable) {
+            surface.lockCanvas(null)
+        }
         try {
-            val canvas = surface.lockCanvas(null)
-            try {
+            if (bitmap.width == canvas.width && bitmap.height == canvas.height) {
+                canvas.drawBitmap(bitmap, 0f, 0f, null)
+            } else {
                 canvas.drawColor(Color.BLACK)
                 val dst = Rect(0, 0, canvas.width, canvas.height)
                 canvas.drawBitmap(bitmap, null, dst, drawPaint)
-            } finally {
-                surface.unlockCanvasAndPost(canvas)
             }
         } finally {
-            bitmap.recycle()
+            surface.unlockCanvasAndPost(canvas)
         }
         drainEncoder(endOfStream = false)
     }
@@ -136,8 +189,8 @@ class AndroidVideoEncoder(
                         }
                         outBuf.position(bufferInfo.offset)
                         outBuf.limit(bufferInfo.offset + bufferInfo.size)
-                        // Enforce deterministic CFR presentation timestamp locked to exact fps
-                        bufferInfo.presentationTimeUs = (encodedFrameCount * 1_000_000L) / fps
+                        // Enforce deterministic CFR presentation timestamp locked to exact actualFps
+                        bufferInfo.presentationTimeUs = (encodedFrameCount * 1_000_000L) / actualFps
                         mux.writeSampleData(videoTrackIndex, outBuf, bufferInfo)
                         encodedFrameCount++
                     }
@@ -150,6 +203,9 @@ class AndroidVideoEncoder(
     }
 
     fun release() {
+        runCatching { reusableBitmap?.recycle() }
+        reusableBitmap = null
+        decodeOpts.inBitmap = null
         runCatching { encoder?.stop() }
         runCatching { encoder?.release() }
         encoder = null

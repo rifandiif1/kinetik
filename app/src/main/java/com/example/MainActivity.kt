@@ -64,6 +64,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ui.StudioViewModel
+import com.example.ui.components.AndroidLivePreviewDialog
 import com.example.ui.components.AndroidLocalRenderDialog
 import com.example.ui.screens.GitHubScreen
 import com.example.ui.screens.RendersScreen
@@ -303,6 +304,9 @@ private fun KinetiCodeApp(
                                 onResetSync = vm::resetSyncOffset,
                                 onUpdateLyricCodeAndBadge = vm::updateLyricCodeAndBadge,
                                 onUpdateWatermarkText = vm::updateWatermarkText,
+                                onOpenLivePreview = vm::openLivePreview,
+                                onSelectFps = vm::updateRenderFps,
+                                onSelectFast720p = vm::updatePreferFast720p,
                                 onRenderOnAndroid = vm::startLocalAndroidRender,
                                 onDispatchGitHub = {
                                     if (!state.githubConfig.isComplete) {
@@ -413,6 +417,14 @@ private fun KinetiCodeApp(
                                 )
                             }
                         }
+                    }
+                    // Real-Time Interactive 3D OLED Live Preview Dialog
+                    state.activeLivePreview?.let { previewReq ->
+                        AndroidLivePreviewDialog(
+                            request = previewReq,
+                            onDismiss = vm::closeLivePreview,
+                            onStartRenderNow = vm::startLocalAndroidRender
+                        )
                     }
                     // Live On-Device Android GPU Render Dialog
                     state.activeLocalRender?.let { localReq ->

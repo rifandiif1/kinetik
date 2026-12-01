@@ -39,8 +39,10 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SettingsEthernet
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -125,6 +127,9 @@ fun StudioScreen(
     onResetSync: () -> Unit,
     onUpdateLyricCodeAndBadge: (lyricId: String, customCode: String, badgeText: String, badgeColor: String, useSquiggle: Boolean) -> Unit,
     onUpdateWatermarkText: (String) -> Unit,
+    onOpenLivePreview: () -> Unit,
+    onSelectFps: (Int) -> Unit,
+    onSelectFast720p: (Boolean) -> Unit,
     onRenderOnAndroid: () -> Unit,
     onDispatchGitHub: () -> Unit,
     onPlaySavedVideo: (String) -> Unit,
@@ -902,7 +907,7 @@ fun StudioScreen(
             }
 
             // ═══════════════════════════════════════════════════════
-            // STEP 3 — PILIH RENDER DI HP (CEPAT) ATAU GITHUB ACTIONS
+            // STEP 3 — LIVE PREVIEW 3D & RENDER 120 FPS CEPAT
             // ═══════════════════════════════════════════════════════
             Column(
                 modifier = Modifier
@@ -919,19 +924,167 @@ fun StudioScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
-                        Icons.Filled.AutoAwesome,
+                        Icons.Filled.Speed,
                         contentDescription = null,
                         tint = SyntaxGold,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "Otomatis: VS Code 3D OLED · Full Color · Kamera Sinkron Beat",
+                        text = "Turbo GPU Pipeline · 120 FPS Smooth · VS Code 3D OLED",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
                 }
 
-                // Option 1: Fast On-Device Android GPU Render (No GitHub Wait!)
+                // Compact FPS (120 / 60) & Speed/Resolution (1080p HD / 720p Super Cepat) pills
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val is120 = state.lookConfig.fps >= 120
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(OledBlack)
+                            .border(1.dp, BorderHairline, RoundedCornerShape(10.dp))
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 36.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (is120) SyntaxBlue.copy(alpha = 0.22f) else Color.Transparent)
+                                .border(
+                                    width = if (is120) 1.dp else 0.dp,
+                                    color = if (is120) SyntaxBlue else Color.Transparent,
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .clickable { onSelectFps(120) }
+                                .testTag("fps_120_pill"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "120 FPS",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 11.sp,
+                                fontWeight = if (is120) FontWeight.Bold else FontWeight.Normal,
+                                color = if (is120) SyntaxBlue else TextMuted
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 36.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (!is120) SyntaxBlue.copy(alpha = 0.22f) else Color.Transparent)
+                                .border(
+                                    width = if (!is120) 1.dp else 0.dp,
+                                    color = if (!is120) SyntaxBlue else Color.Transparent,
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .clickable { onSelectFps(60) }
+                                .testTag("fps_60_pill"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "60 FPS",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 11.sp,
+                                fontWeight = if (!is120) FontWeight.Bold else FontWeight.Normal,
+                                color = if (!is120) SyntaxBlue else TextMuted
+                            )
+                        }
+                    }
+
+                    val fast720 = state.lookConfig.preferFast720p
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(OledBlack)
+                            .border(1.dp, BorderHairline, RoundedCornerShape(10.dp))
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 36.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (!fast720) SyntaxGold.copy(alpha = 0.20f) else Color.Transparent)
+                                .border(
+                                    width = if (!fast720) 1.dp else 0.dp,
+                                    color = if (!fast720) SyntaxGold else Color.Transparent,
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .clickable { onSelectFast720p(false) }
+                                .testTag("res_1080p_pill"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "1080p HD",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.5.sp,
+                                fontWeight = if (!fast720) FontWeight.Bold else FontWeight.Normal,
+                                color = if (!fast720) SyntaxGold else TextMuted
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 36.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (fast720) SyntaxEmerald.copy(alpha = 0.20f) else Color.Transparent)
+                                .border(
+                                    width = if (fast720) 1.dp else 0.dp,
+                                    color = if (fast720) SyntaxEmerald else Color.Transparent,
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .clickable { onSelectFast720p(true) }
+                                .testTag("res_720p_fast_pill"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "720p Cepat",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.5.sp,
+                                fontWeight = if (fast720) FontWeight.Bold else FontWeight.Normal,
+                                color = if (fast720) SyntaxEmerald else TextMuted
+                            )
+                        }
+                    }
+                }
+
+                // Live Real-Time 3D WebGL2 Preview Button
+                Button(
+                    onClick = onOpenLivePreview,
+                    enabled = !state.isBusy && state.activeLocalRender == null && state.lyrics.isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SyntaxBlue,
+                        contentColor = OledBlack,
+                        disabledContainerColor = SurfaceCard,
+                        disabledContentColor = TextMuted
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(vertical = 13.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_live_preview_button")
+                ) {
+                    Icon(Icons.Filled.PlayCircle, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (state.lyrics.isEmpty()) "Tempel Lirik Untuk Preview 3D" else "Preview Animasi 3D (Real-Time)",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                }
+
+                // Option 1: Turbo Pipelined On-Device Android GPU Render
+                val selectedFps = state.lookConfig.fps
                 Button(
                     onClick = onRenderOnAndroid,
                     enabled = !state.isBusy && state.activeLocalRender == null && isReadyToRender,
@@ -953,14 +1106,14 @@ fun StudioScreen(
                         text = when {
                             state.media == null -> "Pilih Lagu / Video Dulu"
                             state.lyrics.isEmpty() -> "Tempel Lirik LRC Dulu"
-                            else -> "Render Langsung di HP (Cepat)"
+                            else -> "Render Turbo di HP (${selectedFps}fps)"
                         },
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp
                     )
                 }
 
-                // Option 2: Cloud Render on GitHub Actions (60fps TikTok HD)
+                // Option 2: Cloud Render on GitHub Actions
                 OutlinedButton(
                     onClick = onDispatchGitHub,
                     enabled = !state.isBusy && state.activeLocalRender == null && (if (state.githubConfig.isComplete) isReadyToRender else true),
@@ -979,9 +1132,9 @@ fun StudioScreen(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = if (state.githubConfig.isComplete) {
-                            "Render Cloud GitHub Actions (60fps TikTok HD)"
+                            "Render Cloud GitHub Actions (${selectedFps}fps)"
                         } else {
-                            "Setup GitHub Actions (Opsional · Cloud 60fps)"
+                            "Setup GitHub Actions (Opsional · Cloud ${selectedFps}fps)"
                         },
                         color = if (state.githubConfig.isComplete) SyntaxBlue else SyntaxAmber,
                         fontWeight = FontWeight.SemiBold,

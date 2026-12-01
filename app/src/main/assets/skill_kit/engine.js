@@ -943,8 +943,8 @@ export async function createTypographyEngine(canvas) {
     if (f === 0) {
       curX = desCurX; curY = desCurY;
     } else {
-      // Critically damped silky caret glide (zero jitter or overshoot!)
-      const wC = 22.0, zC = 0.96;
+      // Crisp, critically damped caret glide (snappy enough to always lead incoming chars!)
+      const wC = 34.0, zC = 0.98;
       vCurX += (wC * wC * (desCurX - curX) - 2 * zC * wC * vCurX) * dt;
       vCurY += (wC * wC * (desCurY - curY) - 2 * zC * wC * vCurY) * dt;
       curX += vCurX * dt;
@@ -1379,10 +1379,16 @@ export async function createTypographyEngine(canvas) {
     c.restore();
   }
 
-  let lastShellUpdateFrame = -1;
+  let lastShellBucket = -1;
+  let lastShellLine = -1;
+  let lastShellCol = -1;
   function updateShellTexture(t, f0, activeLineIdx, activeCol, kick) {
-    if (f0 === lastShellUpdateFrame) return;
-    lastShellUpdateFrame = f0;
+    // Throttle massive 3200px shell re-upload to 12Hz or line/column change (~4x faster at 120fps!)
+    const bucket = Math.floor(t * 12.0);
+    if (bucket === lastShellBucket && activeLineIdx === lastShellLine && activeCol === lastShellCol) return;
+    lastShellBucket = bucket;
+    lastShellLine = activeLineIdx;
+    lastShellCol = activeCol;
 
     const c = shellCtx;
     c.clearRect(0, 0, SHELL_W, SHELL_H);
@@ -1570,7 +1576,7 @@ export async function createTypographyEngine(canvas) {
   }
 
   // ── Draw Authentic Colorful VS Code Line (with Keystroke Phosphor Flash, `you` Occurrence Boxes & GitLens BRAND!) ──
-  function updateLineTexture(pl, t, isActiveLine, youHighlightOn) {
+  function updateLineTexture(pl, t, isActiveLine, youHighlightOn, curCol) {
     if (pl.blank || t < pl.lineStartT - 0.30) return false;
 
     const settleCutoff = Math.max(
@@ -1581,7 +1587,7 @@ export async function createTypographyEngine(canvas) {
     );
     const activeStateChanged = pl.lastWasActive !== isActiveLine;
     const youStateChanged = pl.youSpans.length > 0 && pl.lastYouHighlight !== youHighlightOn;
-    const needsDynamic = isActiveLine || t <= settleCutoff || activeStateChanged || youStateChanged || !!pl.squiggle;
+    const needsDynamic = t <= settleCutoff || activeStateChanged || youStateChanged;
     if (!needsDynamic && pl.settledCached) return true;
     pl.lastWasActive = isActiveLine;
     pl.lastYouHighlight = youHighlightOn;
@@ -1663,23 +1669,16 @@ export async function createTypographyEngine(canvas) {
     }
 
     let lastVisibleX = CODE_START_PX + pl.indentCols * charAdvPx;
-    let openQuoteVisible = false;
-    let closeQuoteTyped = false;
+    const enforceCursorGate = isActiveLine && Number.isFinite(curCol) && t < pl.lineEndT + 0.14;
 
     for (let i = 0; i < pl.chars.length; i++) {
       const chObj = pl.chars[i];
       if (inOldPhase && chObj.col >= pl.indentCols + lr.colStart) continue;
 
       const age = t - chObj.tAppear;
-      if (age < 0) {
-        if (chObj.ch === '"') closeQuoteTyped = false;
-        continue;
-      }
-
-      if (chObj.ch === '"') {
-        openQuoteVisible = !openQuoteVisible;
-        if (!openQuoteVisible) closeQuoteTyped = true;
-      }
+      if (age < 0) continue;
+      // Never show a character before the white typing cursor has reached its column!
+      if (enforceCursorGate && chObj.col > curCol + 0.12) continue;
 
       const x = CODE_START_PX + chObj.col * charAdvPx;
       lastVisibleX = x + charAdvPx;
@@ -1724,15 +1723,6 @@ export async function createTypographyEngine(canvas) {
       c.restore();
     }
 
-    if (isActiveLine && openQuoteVisible && !closeQuoteTyped && !inOldPhase) {
-      c.save();
-      c.font = fontNormal;
-      c.globalAlpha = 0.34;
-      c.fillStyle = PALETTE.strGold;
-      c.fillText('"', lastVisibleX + charAdvPx * 0.35, BASELINE_Y);
-      c.restore();
-    }
-
     if (inOldPhase) {
       const baseX = CODE_START_PX + (pl.indentCols + lr.colStart) * charAdvPx;
       const pOld = clamp((t - lr.tOldStart) / (lr.tOldEnd - lr.tOldStart));
@@ -1751,11 +1741,6 @@ export async function createTypographyEngine(canvas) {
       c.font = fontNormal;
       c.fillStyle = PALETTE[lr.oldColor] || PALETTE.orange;
       c.fillText(shown, baseX, BASELINE_Y);
-      c.save();
-      c.globalAlpha = 0.36;
-      c.fillStyle = PALETTE.brGold;
-      c.fillText(')', baseX + Math.max(count, lr.oldText.length) * charAdvPx + 8, BASELINE_Y);
-      c.restore();
       lastVisibleX = baseX + count * charAdvPx;
     }
 
@@ -1962,11 +1947,12 @@ export async function createTypographyEngine(canvas) {
     const dofRange = lerp(46.0, 150.0, clamp((focusDist - 240.0) / 520.0)) / BLUR;
 
     const youHighlightOn = t >= HL_AT;
+    const curCol = (curX / CHAR_ADV_3D) + CENTER_COL;
     const visibleLines = [];
     for (let i = 0; i < parsedLines.length; i++) {
       const pl = parsedLines[i];
       if (pl.blank) continue;
-      if (updateLineTexture(pl, t, i === activeLineIdx, youHighlightOn)) {
+      if (updateLineTexture(pl, t, i === activeLineIdx, youHighlightOn, curCol)) {
         visibleLines.push(pl);
       }
     }
@@ -2238,7 +2224,9 @@ export async function createTypographyEngine(canvas) {
   }
 
   function resetState() {
-    lastShellUpdateFrame = -1;
+    lastShellBucket = -1;
+    lastShellLine = -1;
+    lastShellCol = -1;
     for (const pl of parsedLines) {
       pl.settledCached = false;
       pl.lastWasActive = false;
