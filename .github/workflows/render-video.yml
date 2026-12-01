@@ -1,0 +1,171 @@
+name: Render KinetiCode Video
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: 'Job folder name under jobs/'
+        required: true
+        type: string
+      slug:
+        description: 'Output filename slug'
+        required: true
+        type: string
+      audio_file:
+        description: 'Uploaded audio or video filename inside jobs/<job_id>/'
+        required: true
+        type: string
+      start_sec:
+        description: 'Clip start offset in seconds'
+        required: false
+        default: '0'
+        type: string
+      duration_sec:
+        description: 'Clip duration in seconds (0 = full clip)'
+        required: false
+        default: '0'
+        type: string
+      fps:
+        description: 'Master render FPS (60 fast CI or 120 studio master)'
+        required: false
+        default: '60'
+        type: choice
+        options:
+          - '60'
+          - '120'
+      make_tiktok_hd:
+        description: 'Also run tiktok_prep.mjs for anti-burik 60fps TikTok HD MP4'
+        required: false
+        default: true
+        type: boolean
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install FFmpeg & fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-cascadia-code || sudo apt-get install -y ffmpeg
+
+      - name: Detect Studio Kit & Install Playwright Chromium
+        run: |
+          if [ -f "studio/engine.js" ]; then
+            echo "STUDIO_DIR=studio" >> "$GITHUB_ENV"
+            echo "SCRIPTS_DIR=studio/scripts" >> "$GITHUB_ENV"
+            PKG_DIR="studio"
+          elif [ -f "app/src/main/assets/skill_kit/engine.js" ]; then
+            echo "STUDIO_DIR=app/src/main/assets/skill_kit" >> "$GITHUB_ENV"
+            echo "SCRIPTS_DIR=app/src/main/assets/skill_kit" >> "$GITHUB_ENV"
+            PKG_DIR="app/src/main/assets/skill_kit"
+          else
+            echo "::error::Skill kit (engine.js) tidak ditemukan di studio/ maupun app/src/main/assets/skill_kit/."
+            exit 1
+          fi
+          echo "PLAYWRIGHT_DIR=$PKG_DIR" >> "$GITHUB_ENV"
+          cd "$PKG_DIR"
+          npm install
+          npx playwright install chromium --with-deps
+
+      - name: Prepare workspace & extract audio/beats
+        env:
+          JOB_ID: ${{ inputs.job_id }}
+          AUDIO_FILE: ${{ inputs.audio_file }}
+          START_SEC: ${{ inputs.start_sec }}
+          DURATION_SEC: ${{ inputs.duration_sec }}
+        run: |
+          set -e
+          WORKDIR="work_render"
+          rm -rf "$WORKDIR"
+          mkdir -p "$WORKDIR/assets" "$WORKDIR/qa" "$WORKDIR/output"
+          cp "$STUDIO_DIR/engine.js" "$WORKDIR/engine.js"
+          cp "$STUDIO_DIR/index.html" "$WORKDIR/index.html"
+          cp "$STUDIO_DIR/server.mjs" "$WORKDIR/server.mjs"
+          cp "jobs/$JOB_ID/choreography.js" "$WORKDIR/choreography.js"
+
+          # Copy CascadiaCode font if installed by apt
+          FONT_PATH=$(find /usr/share/fonts -iname "*CascadiaCode*.ttf" | head -n 1 || true)
+          if [ -n "$FONT_PATH" ]; then
+            cp "$FONT_PATH" "$WORKDIR/assets/CascadiaCode.ttf"
+          fi
+
+          INPUT_MEDIA="jobs/$JOB_ID/$AUDIO_FILE"
+          if [ ! -f "$INPUT_MEDIA" ] && ls "jobs/$JOB_ID/parts/part_"* >/dev/null 2>&1; then
+            echo "Reassembling multi-part uploaded media into $INPUT_MEDIA..."
+            cat $(ls "jobs/$JOB_ID/parts/part_"* | sort) > "$INPUT_MEDIA"
+          fi
+          if [ "$DURATION_SEC" = "0" ] || [ -z "$DURATION_SEC" ]; then
+            DURATION_SEC=$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$INPUT_MEDIA")
+          fi
+          echo "Detected/Selected Duration: ${DURATION_SEC}s"
+
+          node "$SCRIPTS_DIR/extract_audio_beats.mjs" \
+            --input "$INPUT_MEDIA" \
+            --start "$START_SEC" \
+            --duration "$DURATION_SEC" \
+            --fade-in 0.14 \
+            --fade-out 0.45 \
+            --fps 120 \
+            --outdir "$WORKDIR/assets"
+
+          # Sync measured BPM & beatPhase into choreography.js
+          node -e '
+            const fs = require("fs");
+            const env = JSON.parse(fs.readFileSync("work_render/assets/edit_envelopes.json", "utf8"));
+            let ch = fs.readFileSync("work_render/choreography.js", "utf8");
+            ch = ch.replace(/bpm:\s*[0-9.]+/, `bpm: ${env.bpm}`);
+            ch = ch.replace(/beatPhase:\s*[0-9.]+/, `beatPhase: ${env.beatPhase}`);
+            fs.writeFileSync("work_render/choreography.js", ch);
+            console.log("Synced envelopes -> bpm:", env.bpm, "beatPhase:", env.beatPhase);
+          '
+
+      - name: Render 3D VS Code Kinetic Typography Video
+        env:
+          CI: 'true'
+          USE_SWIFTSHADER: '1'
+          SLUG: ${{ inputs.slug }}
+          FPS: ${{ inputs.fps }}
+          MAKE_TIKTOK: ${{ inputs.make_tiktok_hd }}
+        run: |
+          set -e
+          export PLAYWRIGHT_PATH="${{ github.workspace }}/${PLAYWRIGHT_DIR}/node_modules/playwright/index.mjs"
+          PORT=4174 node work_render/server.mjs &
+          SERVER_PID=$!
+          trap "kill $SERVER_PID || true" EXIT
+
+          for i in $(seq 1 30); do
+            if curl -s http://127.0.0.1:4174/ > /dev/null; then break; fi
+            sleep 0.5
+          done
+
+          MASTER_MP4="work_render/output/${SLUG}_vscode_${FPS}fps_fhd.mp4"
+          STUDIO_URL="http://127.0.0.1:4174/?capture=1" \
+          AUDIO_WAV="work_render/assets/edit.wav" \
+          OUTPUT_MP4="$MASTER_MP4" \
+          QA_DIR="work_render/qa" \
+          FPS="$FPS" \
+          node "$SCRIPTS_DIR/render_120fps.mjs"
+
+          if [ "$MAKE_TIKTOK" = "true" ]; then
+            TIKTOK_MP4="work_render/output/${SLUG}_vscode_TIKTOK_HD_60FPS.mp4"
+            node "$SCRIPTS_DIR/tiktok_prep.mjs" "$MASTER_MP4" "$TIKTOK_MP4"
+          fi
+
+      - name: Upload Rendered Videos & QA Contact Sheet
+        uses: actions/upload-artifact@v4
+        with:
+          name: kineticode-${{ inputs.slug }}-${{ inputs.job_id }}
+          path: |
+            work_render/output/*.mp4
+            work_render/qa/qa_contact_sheet.jpg
+          retention-days: 14

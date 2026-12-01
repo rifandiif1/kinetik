@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.BuildConfig
 import com.example.data.model.GitHubConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -20,12 +21,26 @@ class GitHubSettingsStore(private val context: Context) {
         val TOKEN = stringPreferencesKey("gh_token")
     }
 
+    private fun cleanBuildValue(raw: String): String {
+        val v = raw.trim()
+        if (v.isBlank() || v.startsWith("YOUR_") || v.startsWith("MY_")) return ""
+        return v
+    }
+
+    val bakedOwner: String = cleanBuildValue(BuildConfig.GITHUB_OWNER)
+    val bakedRepo: String = cleanBuildValue(BuildConfig.GITHUB_REPO)
+    val bakedBranch: String = cleanBuildValue(BuildConfig.GITHUB_BRANCH).ifBlank { "main" }
+    val bakedToken: String = cleanBuildValue(BuildConfig.GITHUB_PAT)
+
+    val hasBakedRepo: Boolean = bakedOwner.isNotBlank() && bakedRepo.isNotBlank()
+    val hasBakedToken: Boolean = bakedToken.isNotBlank()
+
     val configFlow: Flow<GitHubConfig> = context.githubPrefs.data.map { prefs ->
         GitHubConfig(
-            owner = prefs[Keys.OWNER].orEmpty(),
-            repo = prefs[Keys.REPO].orEmpty(),
-            branch = prefs[Keys.BRANCH].orEmpty().ifBlank { "main" },
-            token = prefs[Keys.TOKEN].orEmpty()
+            owner = prefs[Keys.OWNER].orEmpty().ifBlank { bakedOwner },
+            repo = prefs[Keys.REPO].orEmpty().ifBlank { bakedRepo },
+            branch = prefs[Keys.BRANCH].orEmpty().ifBlank { bakedBranch },
+            token = prefs[Keys.TOKEN].orEmpty().ifBlank { bakedToken }
         )
     }
 

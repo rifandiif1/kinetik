@@ -16,7 +16,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,11 +26,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudQueue
-import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.SettingsEthernet
 import androidx.compose.material.icons.outlined.CloudQueue
-import androidx.compose.material.icons.outlined.Lyrics
 import androidx.compose.material.icons.outlined.MovieCreation
 import androidx.compose.material.icons.outlined.SettingsEthernet
 import androidx.compose.material3.CircularProgressIndicator
@@ -66,13 +63,10 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.example.domain.ChoreographyCompiler
 import com.example.ui.StudioViewModel
 import com.example.ui.screens.GitHubScreen
-import com.example.ui.screens.LyricsScreen
 import com.example.ui.screens.RendersScreen
 import com.example.ui.screens.StudioScreen
-import com.example.ui.theme.BorderHairline
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.KinetiCodeTheme
 import com.example.ui.theme.OledBlack
@@ -80,13 +74,10 @@ import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfaceElevated
 import com.example.ui.theme.SurfaceObsidian
 import com.example.ui.theme.SyntaxBlue
-import com.example.ui.theme.SyntaxCrimson
-import com.example.ui.theme.SyntaxEmerald
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 
 const val ROUTE_STUDIO = "studio"
-const val ROUTE_LYRICS = "lyrics"
 const val ROUTE_RENDERS = "renders"
 const val ROUTE_GITHUB = "github"
 
@@ -127,9 +118,8 @@ private fun KinetiCodeApp(
 
     val destinations = remember {
         listOf(
-            NavDestination(ROUTE_STUDIO, "Studio", Icons.Filled.MovieCreation, Icons.Outlined.MovieCreation),
-            NavDestination(ROUTE_LYRICS, "Lyrics", Icons.Filled.Lyrics, Icons.Outlined.Lyrics),
-            NavDestination(ROUTE_RENDERS, "Renders", Icons.Filled.CloudQueue, Icons.Outlined.CloudQueue),
+            NavDestination(ROUTE_STUDIO, "Buat", Icons.Filled.MovieCreation, Icons.Outlined.MovieCreation),
+            NavDestination(ROUTE_RENDERS, "Hasil", Icons.Filled.CloudQueue, Icons.Outlined.CloudQueue),
             NavDestination(ROUTE_GITHUB, "GitHub", Icons.Filled.SettingsEthernet, Icons.Outlined.SettingsEthernet)
         )
     }
@@ -151,12 +141,6 @@ private fun KinetiCodeApp(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) vm.importLyricsFromUri(uri)
-    }
-
-    val exportZipLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/zip")
-    ) { uri ->
-        if (uri != null) vm.exportLocalZipBundle(uri)
     }
 
     val artifactDownloadLauncher = rememberLauncherForActivityResult(
@@ -303,52 +287,23 @@ private fun KinetiCodeApp(
                                 },
                                 onTogglePlay = vm::toggleAudioPlayback,
                                 onSeekAudio = vm::seekAudioTo,
-                                onSongTitleChange = vm::updateSongTitle,
-                                onArtistChange = vm::updateArtistName,
-                                onFileNameChange = vm::updateFileName,
-                                onFnNameChange = vm::updateFnName,
-                                onSelectSkin = vm::selectLanguageSkin,
-                                onUpdateClipTiming = vm::updateClipTiming,
-                                onSelectCameraPreset = { preset ->
-                                    vm.updateLookConfig { it.copy(cameraPreset = preset) }
+                                onRawLrcChanged = vm::onRawLrcChanged,
+                                onClearRawLrc = vm::clearRawLrc,
+                                onPickLrcFile = {
+                                    lrcPickerLauncher.launch(arrayOf("text/*", "application/octet-stream"))
                                 },
-                                onUpdateDarkFx = { v -> vm.updateLookConfig { it.copy(darkFx = v) } },
-                                onUpdateMonitorFx = { v -> vm.updateLookConfig { it.copy(monitorFx = v) } },
-                                onUpdateBlur = { v -> vm.updateLookConfig { it.copy(blurAmount = v) } },
-                                onUpdateFps = { fps -> vm.updateLookConfig { it.copy(fps = fps) } },
-                                onUpdateTiktokHd = { en -> vm.updateLookConfig { it.copy(makeTiktokHd = en) } },
-                                onUpdateHighlightWord = { w -> vm.updateLookConfig { it.copy(highlightWord = w) } },
-                                onCompileCodeForDialog = vm::compileCurrentChoreography,
-                                onSaveDraft = { vm.saveCurrentDraft() },
-                                onExportZip = {
-                                    val slug = ChoreographyCompiler.sanitizeSlug(state.songTitle.ifBlank { "kineticode" })
-                                    exportZipLauncher.launch("kineticode_${slug}_kit.zip")
-                                },
+                                onNudgeSync = vm::nudgeSyncOffset,
+                                onResetSync = vm::resetSyncOffset,
                                 onDispatchGitHub = {
                                     if (!state.githubConfig.isComplete) {
                                         navigateTab(ROUTE_GITHUB)
                                     } else {
-                                        vm.dispatchRenderToGitHubActions()
+                                        vm.dispatchRenderToGitHubActions(
+                                            onDispatched = { navigateTab(ROUTE_RENDERS) }
+                                        )
                                     }
                                 },
-                                onOpenLyricsTab = { navigateTab(ROUTE_LYRICS) },
                                 onOpenGitHubTab = { navigateTab(ROUTE_GITHUB) }
-                            )
-                        }
-
-                        composable(ROUTE_LYRICS) {
-                            LyricsScreen(
-                                state = state,
-                                onTogglePlay = vm::toggleAudioPlayback,
-                                onTapSync = vm::tapSyncStampCurrentLine,
-                                onResetTapSync = vm::resetTapSync,
-                                onAddLyric = vm::addLyricLine,
-                                onUpdateLyric = vm::updateLyricLine,
-                                onDeleteLyric = vm::deleteLyricLine,
-                                onBulkImport = vm::importBulkLyrics,
-                                onPickLrcFile = {
-                                    lrcPickerLauncher.launch(arrayOf("text/*", "application/octet-stream"))
-                                }
                             )
                         }
 

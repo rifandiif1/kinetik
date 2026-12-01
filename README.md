@@ -29,94 +29,48 @@ Di dalam APK Android, Anda cukup:
 
 ---
 
-## Cara Mendapatkan / Build APK KinetiCode
+## Cara Build APK & Auto-Connect ke Repo yang Sama (Khusus Pribadi — Tanpa Setup di APK!)
 
-Ada **2 cara** untuk mendapatkan file `.apk` KinetiCode agar bisa langsung di-install di HP Android:
+Project ini sudah menyatukan **APK Android + workflow render video (`.github/workflows/render-video.yml`) + engine render** di dalam **satu repository yang sama**.
 
-### Cara 1 — Build Otomatis via GitHub Actions (Sudah Disediakan!)
-Project ini sudah dilengkapi workflow **`.github/workflows/build-apk.yml`**.
-1. Push project ini ke repository GitHub Anda (atau ekstrak ZIP lalu push ke GitHub).
-2. Buka tab **Actions** di repository GitHub → pilih workflow **Build Android APK (KinetiCode)**.
-3. Workflow berjalan otomatis setiap ada push kode Android, atau Anda bisa klik **Run workflow** kapan saja (pilih `debug` agar langsung bisa di-install tanpa perlu setup keystore).
-4. Setelah selesai (centang hijau), buka run tersebut → gulir ke **Artifacts** → unduh **`KinetiCode-APK-debug`**, ekstrak, lalu install `KinetiCode-debug.apk` di HP Android Anda.
-   - *(Opsional)* Jika ingin build versi `release` bertanda tangan produksi, tambahkan GitHub Secrets `RELEASE_KEYSTORE_BASE64`, `STORE_PASSWORD`, dan `KEY_PASSWORD`, lalu jalankan workflow dengan `build_type = release`.
-   - Workflow ini otomatis mengabaikan folder `jobs/**` dan `studio/**`, sehingga aman dipakai di repository yang sama dengan workflow render video (`render-video.yml`).
-
-### Cara 2 — Generate APK Langsung dari Google AI Studio
-Anda juga dapat langsung membuat file APK/AAB dari menu **Settings** di Google AI Studio tanpa menunggu GitHub Actions.
-
----
-
-## Persiapan Awal (Sekali Saja)
-
-### 1. Buat Repository GitHub
-1. Buka [github.com/new](https://github.com/new) dan buat repository baru (bisa **Private** maupun **Public**), misalnya `kineticode-renders`.
-2. **Penting**: centang **Add a README file** agar branch default (`main`) sudah memiliki minimal 1 commit awal.
-
-### 2. Buat Personal Access Token (PAT)
-Agar APK bisa mengunggah media, memasang workflow, memicu render, dan mengunduh hasil video dari GitHub Actions:
-
-- **Opsi A — Classic Token (paling mudah)**:
-  1. Buka **GitHub → Settings → Developer settings → Personal access tokens → Tokens (classic)** → **Generate new token (classic)**.
-  2. Centang scope **`repo`** dan **`workflow`**.
-  3. Generate lalu salin token (`ghp_...`).
-
-- **Opsi B — Fine-Grained Token**:
-  1. Pilih repository target Anda.
-  2. Berikan izin **Read and write** pada: **Contents**, **Actions**, dan **Workflows**.
-
-### 3. Hubungkan & Install Skill dari APK
-1. Buka aplikasi **KinetiCode**, masuk ke tab **GitHub**.
-2. Isi **GitHub Username / Owner**, **Nama Repository**, **Branch** (`main`), dan **Personal Access Token (PAT)**.
-3. Ketuk **Test Koneksi** untuk memastikan repository terbaca.
-4. Ketuk **Install Skill**. Aplikasi akan otomatis mengunggah:
-   - `.github/workflows/render-video.yml`
-   - `studio/package.json`
-   - `studio/engine.js`, `studio/index.html`, `studio/server.mjs`
-   - `studio/scripts/extract_audio_beats.mjs`
-   - `studio/scripts/render_120fps.mjs`
-   - `studio/scripts/tiktok_prep.mjs`
+### Langkah Sekali Saja (Otomatis Terhubung Saat APK Dibangun):
+1. Push project ini ke repository GitHub pribadi Anda (disarankan **Private**).
+2. Buat 1 **Personal Access Token (Classic)** di **GitHub → Settings → Developer settings → Personal access tokens (classic)** dengan centang scope **`repo`** dan **`workflow`**, lalu salin tokennya (`ghp_...`).
+3. Di repository GitHub Anda, buka **Settings → Secrets and variables → Actions → New repository secret**:
+   - Name: **`KINETICODE_PAT`**
+   - Secret: tempel token `ghp_...` Anda → **Add secret**.
+4. Buka tab **Actions** → pilih **Build Android APK (KinetiCode)** → klik **Run workflow** (atau otomatis jalan saat push).
+   - Workflow otomatis mengisi **Username, Nama Repo, Branch, dan Token (`KINETICODE_PAT`)** dari repository yang sama langsung ke dalam APK saat build!
+5. Setelah selesai, unduh artifact **`KinetiCode-APK-debug`**, ekstrak, dan install `KinetiCode-debug.apk` di HP Anda.
+   - Begitu APK dibuka, **GitHub & workflow render sudah langsung terhubung otomatis** — Anda tinggal pilih lagu/video, tempel LRC, lalu klik **Render Video Otomatis**!
+   - *(Catatan keamanan: Karena token pribadi tertanam di APK hasil build ini, **jangan bagikan file APK ini ke publik atau orang lain**.)*
+   - *(Alternatif di AI Studio: Anda juga bisa mengisi `GITHUB_OWNER`, `GITHUB_REPO`, `GITHUB_BRANCH`, `GITHUB_PAT` lewat panel **Secrets** di AI Studio lalu generate APK dari menu Settings.)*
 
 ---
 
-## Cara Menggunakan Aplikasi untuk Render Video
+## Cara Menggunakan Aplikasi (Serba Otomatis — 3 Langkah)
 
-### Langkah 1 — Pilih Video atau Musik (Tab Studio)
-1. Buka tab **Studio**.
-2. Ketuk **Pilih Video** (untuk `.mp4`/`.mov` dari galeri — misalnya video TikTok/Reels yang ingin diambil audionya) atau **Pilih Musik** (untuk file `.mp3`/`.wav`/`.m4a`).
-3. Durasi klip dan preview audio/thumbnail akan muncul otomatis. Anda bisa langsung memutar audionya untuk mengecek klip.
+Semua pengaturan (bahasa kode, efek kamera 3D, efek Hero Zolly/IntelliSense/Squiggle, judul di editor, dan kualitas TikTok HD 60fps) berjalan **100% otomatis**:
 
-### Langkah 2 — Isi Lirik & Timestamp (Tab Lyrics)
-1. Pindah ke tab **Lyrics**.
-2. Pilih salah satu cara input lirik:
-   - **Paste LRC**: tempel lirik ber-timestamp format LRC, contoh:
-     ```text
-     [00:01.20] Do you think I have forgotten
-     [00:04.60] About you
-     ```
-   - **Import File** (ikon folder): buka file `.lrc` atau `.srt` dari HP.
-   - **Tambah Manual + TAP SYNC**: tambahkan baris lirik, tekan tombol **Play** pada bar audio di atas, lalu ketuk tombol **TAP SYNC** tepat saat setiap baris mulai dinyanyikan.
-3. Aktifkan efek di tiap baris jika diinginkan (`HERO · Zolly`, `IntelliSense`, `Squiggle`, atau edit untuk menambahkan `Live Replace` & `Badge`).
+### Langkah 1 — Pilih Lagu atau Video Backsound (Tab Buat)
+1. Buka tab **Buat**.
+2. Ketuk **Pilih Video** (`.mp4`/`.mov` potongan video) atau **Pilih Musik** (`.mp3`/`.wav`/`.m4a`).
+3. Durasi klip dan judul lagu terdeteksi secara otomatis.
 
-### Langkah 3 — Atur Gaya IDE & Kamera (Tab Studio)
-1. Kembali ke tab **Studio**.
-2. Isi **Judul Lagu** (judul ini dipakai sebagai brand native di titlebar, explorer, status bar, dan monitor chin VS Code — tanpa watermark seller).
-3. Pilih **Bahasa Pemrograman** (`TS`, `RS`, `PY`, `KT`, `JS`), **Preset Kamera** (`Calm`, `Bolder`, atau `Sedikit Menjauh`), dan opsi **Master FPS** (`60 FPS` lebih cepat di GitHub Actions, `120 FPS` untuk kualitas master maksimal + konversi otomatis 2:1 shutter blend ke TikTok HD 60fps).
-4. Cek **Preview Kode OLED** atau ketuk **Lihat choreography.js** untuk memeriksa hasil kompilasi sebelum render.
+### Langkah 2 — Tempel Lirik LRC (Auto-Sync ke Awal Lagu)
+1. Masih di layar yang sama, ketuk **Tempel LRC** (langsung menempel dari clipboard) atau **File .LRC** untuk memilih file `.lrc`/`.srt`.
+2. **Sinkronisasi Waktu Otomatis**:
+   - Jika timestamp LRC sudah berada di dalam durasi klip Anda, **waktu awal tetap dihitung persis dari `00:00` saat lagu mulai** (intro musik tetap terjaga, lirik masuk tepat sesuai lagunya).
+   - Jika Anda memotong bagian tengah/reff lagu (misal klip 30 detik) lalu menempel potongan LRC bertimestamp `[01:42.50]`, aplikasi otomatis menggesernya ke awal potongan lagu (`00:00`) dengan jarak antar baris tetap presisi.
+   - Prefiks kode (`await sing(`) diketik sepersekian detik lebih awal sehingga teks lirik mulai muncul tepat pada milidetik vokal masuk.
+3. Anda bisa menekan tombol **Play** pada panel *Cek Sinkronisasi Lagu* untuk langsung mendengar & melihat baris lirik menyala real-time (tersedia juga tombol tipis `-0.2s / +0.2s` bila ingin koreksi halus).
 
-### Langkah 4 — Kirim Render ke GitHub Actions (Upload 4x Multi-Thread)
-1. Ketuk tombol **Upload & Render di GitHub Actions**.
-2. APK akan otomatis memakai metode **Upload 4x Multi-Thread**:
-   - File media berukuran besar (`> 3 MB`) dipecah menjadi beberapa bagian 2 MB dan diunggah secara paralel lewat 4 koneksi sekaligus bersama `choreography.js` & `job.json`, lalu digabungkan kembali secara otomatis oleh workflow di GitHub Actions.
-   - Memicu workflow **Render KinetiCode Video** (`workflow_dispatch`) secara otomatis.
-
-### Langkah 5 — Download Hasil Render Langsung di APK (Download 6x Multi-Thread)
-1. Buka tab **Renders** di APK dan ketuk tombol **Refresh** (ikon panah melingkar).
-2. Status render akan tampil secara live: `ANTRIAN` → `SEDANG RENDER...` → `SELESAI · SUKSES`.
-3. Setelah selesai, ketuk tombol hijau **Download MP4 Langsung (6x Turbo)**:
-   - APK akan mengunduh artifact dari GitHub Actions menggunakan **6 koneksi HTTP Range paralel** secara bersamaan (lengkap dengan indikator persentase & kecepatan `MB/s`).
-   - File `.mp4` hasil render (`*_vscode_TIKTOK_HD_60FPS.mp4` & `*_vscode_120fps_fhd.mp4`) otomatis diekstrak dan langsung disimpan ke Galeri HP (`Movies/KinetiCode/`), lalu bisa langsung diputar lewat tombol **Putar** di APK!
-   - Anda juga tetap bisa mengetuk **Detail Artifact** untuk memilih file satuan / `.ZIP`, atau ikon browser untuk membuka halaman **GitHub Actions**.
+### Langkah 3 — Render Otomatis & Download MP4 Langsung
+1. Ketuk tombol besar **Render Video Otomatis**.
+2. APK mengunggah backsound dengan metode **Upload 4x Multi-Thread** (file `> 3 MB` otomatis dipecah per 2 MB secara paralel) lalu langsung memicu render di **GitHub Actions** dan berpindah ke tab **Hasil**.
+3. Setelah status berubah menjadi `SELESAI · SUKSES`, ketuk **Download MP4 Langsung (6x Turbo)**:
+   - Mengunduh dengan **6 koneksi HTTP Range paralel** (menampilkan kecepatan `MB/s`).
+   - Video MP4 (`*_vscode_TIKTOK_HD_60FPS.mp4`) otomatis diekstrak, disimpan langsung ke Galeri (`Movies/KinetiCode/`), dan siap diputar lewat tombol **Putar**!
 
 ---
 

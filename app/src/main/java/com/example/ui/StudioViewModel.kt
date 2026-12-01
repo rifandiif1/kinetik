@@ -57,7 +57,11 @@ data class StudioUiState(
     val media: MediaFileInfo? = null,
     val isPlayingAudio: Boolean = false,
     val audioPositionSec: Double = 0.0,
+    val rawLrcText: String = "",
     val lyrics: List<LyricLine> = emptyList(),
+    val syncModeLabel: String = "",
+    val autoShiftSec: Double = 0.0,
+    val userNudgeSec: Double = 0.0,
     val tapSyncIndex: Int = 0,
     val lookConfig: LookConfig = LookConfig(),
     val githubConfig: GitHubConfig = GitHubConfig(),
@@ -107,10 +111,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private var mediaPlayer: MediaPlayer? = null
     private var tickerJob: Job? = null
 
+    private var autoCheckedRepoKey: String = ""
+
     init {
         viewModelScope.launch {
             settingsStore.configFlow.collect { cfg ->
                 _uiState.update { it.copy(githubConfig = cfg) }
+                val key = "${cfg.owner}/${cfg.repo}/${cfg.token.take(8)}"
+                if (cfg.isComplete && autoCheckedRepoKey != key) {
+                    autoCheckedRepoKey = key
+                    launch {
+                        githubRepo.testConnection(cfg).onSuccess { info ->
+                            _uiState.update { it.copy(repoConnection = info) }
+                        }
+                    }
+                }
             }
         }
     }
@@ -176,28 +191,128 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
             _uiState.update { state ->
-                val inferredTitle = state.songTitle.ifBlank {
-                    info.displayName.substringBeforeLast('.')
-                        .replace(Regex("[_-]+"), " ")
-                        .trim()
-                        .take(32)
-                }
-                val updatedFile = if (state.songTitle.isBlank()) {
-                    ChoreographyCompiler.defaultFileName(inferredTitle, state.languageSkin)
-                } else {
-                    state.fileName
-                }
-                state.copy(
+                val cleanedMediaTitle = cleanTitleFromFileName(info.displayName)
+                val nextDuration = if (info.durationSec > 1.0) round2(info.durationSec) else state.durationSec
+                val base = state.copy(
                     media = info,
-                    songTitle = inferredTitle,
-                    fileName = updatedFile,
+                    songTitle = state.songTitle.ifBlank { cleanedMediaTitle },
                     startSec = 0.0,
-                    durationSec = if (info.durationSec > 1.0) round2(info.durationSec) else state.durationSec,
+                    durationSec = nextDuration,
                     audioPositionSec = 0.0,
-                    statusMessage = "Media dimuat: ${info.displayName} (${LyricTimestampParser.formatTimestamp(info.durationSec)})",
+                    userNudgeSec = 0.0,
+                    statusMessage = "Backsound dimuat (${LyricTimestampParser.formatTimestamp(nextDuration)})",
                     errorMessage = null
                 )
+                applyAutoSyncState(base, base.rawLrcText, userNudgeSec = 0.0)
             }
+        }
+    }
+
+    private fun cleanTitleFromFileName(displayName: String): String {
+        return displayName.substringBeforeLast('.')
+            .replace(Regex("[_-]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(32)
+            .ifBlank { "Midnight" }
+    }
+
+    private fun inferFnName(title: String): String {
+        val parts = title.split(Regex("[^a-zA-Z0-9]+")).filter { it.isNotBlank() }
+        if (parts.isEmpty()) return "remember"
+        val camel = parts.mapIndexed { i, p ->
+            val low = p.lowercase(Locale.US)
+            if (i == 0) low else low.replaceFirstChar { it.uppercaseChar() }
+        }.joinToString("").take(18)
+        return if (camel.firstOrNull()?.isLetter() == true) camel else "play$camel"
+    }
+
+    private fun applyAutoSyncState(
+        state: StudioUiState,
+        rawText: String,
+        userNudgeSec: Double
+    ): StudioUiState {
+        val hasMedia = state.media != null
+        val clipDur = if (hasMedia) state.durationSec else max(state.durationSec, 36.0)
+        val parsed = LyricTimestampParser.parseAndAutoSync(
+            raw = rawText,
+            clipDurationSec = clipDur,
+            hasUploadedMedia = hasMedia,
+            userNudgeSec = userNudgeSec
+        )
+
+        val resolvedTitle = parsed.detectedTitle?.take(32)
+            ?: state.media?.let { cleanTitleFromFileName(it.displayName) }
+            ?: state.songTitle.ifBlank { "Midnight" }
+        val resolvedArtist = parsed.detectedArtist ?: state.artistName
+        val autoSkin = LanguageSkin.TYPESCRIPT
+        val autoFile = ChoreographyCompiler.defaultFileName(resolvedTitle, autoSkin)
+        val autoFn = inferFnName(resolvedTitle)
+
+        // Automatically choose camera energy based on average lyric pacing
+        val avgLineDur = if (parsed.lines.isNotEmpty()) {
+            parsed.lines.map { (it.endSec - it.startSec).coerceAtLeast(0.5) }.average()
+        } else 3.0
+        val autoCamera = if (avgLineDur >= 3.2) CameraPreset.CALM_ABOUT_YOU else CameraPreset.BOLDER_BERANI
+
+        val resolvedDuration = when {
+            hasMedia -> state.durationSec
+            parsed.lines.isNotEmpty() -> round2(max(12.0, parsed.lines.last().endSec + 1.5))
+            else -> state.durationSec
+        }
+
+        return state.copy(
+            rawLrcText = rawText,
+            lyrics = parsed.lines,
+            syncModeLabel = parsed.syncModeLabel,
+            autoShiftSec = parsed.autoShiftSec,
+            userNudgeSec = round2(userNudgeSec),
+            songTitle = resolvedTitle,
+            artistName = resolvedArtist,
+            languageSkin = autoSkin,
+            fileName = autoFile,
+            fnName = autoFn,
+            durationSec = resolvedDuration,
+            startSec = 0.0,
+            lookConfig = state.lookConfig.copy(
+                cameraPreset = autoCamera,
+                fps = 60,
+                makeTiktokHd = true,
+                darkFx = 1.0f,
+                monitorFx = 1.0f,
+                blurAmount = 1.4f
+            )
+        )
+    }
+
+    fun onRawLrcChanged(raw: String) {
+        _uiState.update { state ->
+            applyAutoSyncState(state.copy(errorMessage = null), raw, userNudgeSec = 0.0)
+        }
+    }
+
+    fun clearRawLrc() {
+        _uiState.update { state ->
+            state.copy(
+                rawLrcText = "",
+                lyrics = emptyList(),
+                syncModeLabel = "",
+                autoShiftSec = 0.0,
+                userNudgeSec = 0.0
+            )
+        }
+    }
+
+    fun nudgeSyncOffset(deltaSec: Double) {
+        _uiState.update { state ->
+            val next = round2((state.userNudgeSec + deltaSec).coerceIn(-15.0, 15.0))
+            applyAutoSyncState(state, state.rawLrcText, userNudgeSec = next)
+        }
+    }
+
+    fun resetSyncOffset() {
+        _uiState.update { state ->
+            applyAutoSyncState(state, state.rawLrcText, userNudgeSec = 0.0)
         }
     }
 
@@ -391,7 +506,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             if (raw.isNullOrBlank()) {
                 _uiState.update { it.copy(errorMessage = "File LRC/SRT kosong atau tidak bisa dibaca.") }
             } else {
-                importBulkLyrics(raw, replaceExisting = true)
+                _uiState.update { state ->
+                    val synced = applyAutoSyncState(state, raw, userNudgeSec = 0.0)
+                    synced.copy(
+                        statusMessage = if (synced.lyrics.isNotEmpty()) {
+                            "LRC dimuat otomatis (${synced.syncModeLabel})"
+                        } else {
+                            "File tidak berisi baris lirik."
+                        },
+                        errorMessage = null
+                    )
+                }
             }
         }
     }
@@ -492,8 +617,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             )
         } else null
 
+        val restoredLrc = LyricTimestampParser.formatToLrc(restoredLyrics)
         _uiState.update {
-            it.copy(
+            val base = it.copy(
                 songTitle = entity.songTitle,
                 artistName = entity.artistName,
                 fileName = entity.fileName,
@@ -502,7 +628,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 startSec = entity.startSec,
                 durationSec = entity.durationSec,
                 media = restoredMedia,
+                rawLrcText = restoredLrc,
                 lyrics = restoredLyrics,
+                userNudgeSec = 0.0,
                 lookConfig = it.lookConfig.copy(
                     cameraPreset = preset,
                     darkFx = entity.darkFx,
@@ -510,8 +638,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     blurAmount = entity.blurAmount,
                     fps = entity.fps
                 ),
-                statusMessage = "Project '${entity.songTitle}' dimuat ke Studio."
+                statusMessage = "Project '${entity.songTitle}' dimuat."
             )
+            applyAutoSyncState(base, restoredLrc, userNudgeSec = 0.0)
         }
     }
 
@@ -584,15 +713,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun dispatchRenderToGitHubActions() {
+    fun dispatchRenderToGitHubActions(onDispatched: () -> Unit = {}) {
         val s = _uiState.value
         val media = s.media
         if (media == null) {
-            _uiState.update { it.copy(errorMessage = "Upload file musik (.mp3/.wav) atau video (.mp4) terlebih dahulu.") }
+            _uiState.update { it.copy(errorMessage = "Pilih lagu atau video backsound terlebih dahulu.") }
             return
         }
         if (s.lyrics.isEmpty()) {
-            _uiState.update { it.copy(errorMessage = "Tambahkan minimal 1 baris lirik dengan timestamp di tab Lyrics.") }
+            _uiState.update { it.copy(errorMessage = "Tempel lirik LRC terlebih dahulu.") }
             return
         }
         if (!s.githubConfig.isComplete) {
@@ -606,7 +735,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val jobJson = buildJobMetadataJson(jobId, slug, s)
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, busyMessage = "Menyiapkan render job $jobId...", errorMessage = null, statusMessage = null) }
+            _uiState.update { it.copy(isBusy = true, busyMessage = "Menyiapkan render otomatis...", errorMessage = null, statusMessage = null) }
             val res = githubRepo.dispatchRenderJob(
                 context = appContext,
                 config = s.githubConfig,
@@ -616,16 +745,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 mediaFileName = media.displayName,
                 choreographyJs = choreographyJs,
                 jobJson = jobJson,
-                startSec = s.startSec,
+                startSec = 0.0,
                 durationSec = s.durationSec,
-                fps = s.lookConfig.fps,
-                makeTiktokHd = s.lookConfig.makeTiktokHd,
+                fps = 60,
+                makeTiktokHd = true,
                 onProgress = { msg -> _uiState.update { it.copy(busyMessage = msg) } }
             )
             res.onSuccess { msg ->
                 saveCurrentDraft(status = "DISPATCHED", jobIdOverride = jobId)
                 _uiState.update { it.copy(isBusy = false, busyMessage = "", statusMessage = msg) }
                 refreshWorkflowRuns()
+                onDispatched()
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(

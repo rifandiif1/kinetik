@@ -58,9 +58,22 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg fonts-cascadia-code || sudo apt-get install -y ffmpeg
 
-      - name: Install Playwright & Chromium
-        working-directory: studio
+      - name: Detect Studio Kit & Install Playwright Chromium
         run: |
+          if [ -f "studio/engine.js" ]; then
+            echo "STUDIO_DIR=studio" >> "$GITHUB_ENV"
+            echo "SCRIPTS_DIR=studio/scripts" >> "$GITHUB_ENV"
+            PKG_DIR="studio"
+          elif [ -f "app/src/main/assets/skill_kit/engine.js" ]; then
+            echo "STUDIO_DIR=app/src/main/assets/skill_kit" >> "$GITHUB_ENV"
+            echo "SCRIPTS_DIR=app/src/main/assets/skill_kit" >> "$GITHUB_ENV"
+            PKG_DIR="app/src/main/assets/skill_kit"
+          else
+            echo "::error::Skill kit (engine.js) tidak ditemukan di studio/ maupun app/src/main/assets/skill_kit/."
+            exit 1
+          fi
+          echo "PLAYWRIGHT_DIR=$PKG_DIR" >> "$GITHUB_ENV"
+          cd "$PKG_DIR"
           npm install
           npx playwright install chromium --with-deps
 
@@ -75,9 +88,9 @@ jobs:
           WORKDIR="work_render"
           rm -rf "$WORKDIR"
           mkdir -p "$WORKDIR/assets" "$WORKDIR/qa" "$WORKDIR/output"
-          cp studio/engine.js "$WORKDIR/engine.js"
-          cp studio/index.html "$WORKDIR/index.html"
-          cp studio/server.mjs "$WORKDIR/server.mjs"
+          cp "$STUDIO_DIR/engine.js" "$WORKDIR/engine.js"
+          cp "$STUDIO_DIR/index.html" "$WORKDIR/index.html"
+          cp "$STUDIO_DIR/server.mjs" "$WORKDIR/server.mjs"
           cp "jobs/$JOB_ID/choreography.js" "$WORKDIR/choreography.js"
 
           # Copy CascadiaCode font if installed by apt
@@ -96,7 +109,7 @@ jobs:
           fi
           echo "Detected/Selected Duration: ${DURATION_SEC}s"
 
-          node studio/scripts/extract_audio_beats.mjs \
+          node "$SCRIPTS_DIR/extract_audio_beats.mjs" \
             --input "$INPUT_MEDIA" \
             --start "$START_SEC" \
             --duration "$DURATION_SEC" \
@@ -105,7 +118,7 @@ jobs:
             --fps 120 \
             --outdir "$WORKDIR/assets"
 
-          # Sync measured BPM, beatPhase & exact duration into choreography.js
+          # Sync measured BPM & beatPhase into choreography.js
           node -e '
             const fs = require("fs");
             const env = JSON.parse(fs.readFileSync("work_render/assets/edit_envelopes.json", "utf8"));
@@ -123,9 +136,9 @@ jobs:
           SLUG: ${{ inputs.slug }}
           FPS: ${{ inputs.fps }}
           MAKE_TIKTOK: ${{ inputs.make_tiktok_hd }}
-          PLAYWRIGHT_PATH: ${{ github.workspace }}/studio/node_modules/playwright/index.mjs
         run: |
           set -e
+          export PLAYWRIGHT_PATH="${{ github.workspace }}/${PLAYWRIGHT_DIR}/node_modules/playwright/index.mjs"
           PORT=4174 node work_render/server.mjs &
           SERVER_PID=$!
           trap "kill $SERVER_PID || true" EXIT
@@ -141,11 +154,11 @@ jobs:
           OUTPUT_MP4="$MASTER_MP4" \
           QA_DIR="work_render/qa" \
           FPS="$FPS" \
-          node studio/scripts/render_120fps.mjs
+          node "$SCRIPTS_DIR/render_120fps.mjs"
 
           if [ "$MAKE_TIKTOK" = "true" ]; then
             TIKTOK_MP4="work_render/output/${SLUG}_vscode_TIKTOK_HD_60FPS.mp4"
-            node studio/scripts/tiktok_prep.mjs "$MASTER_MP4" "$TIKTOK_MP4"
+            node "$SCRIPTS_DIR/tiktok_prep.mjs" "$MASTER_MP4" "$TIKTOK_MP4"
           fi
 
       - name: Upload Rendered Videos & QA Contact Sheet

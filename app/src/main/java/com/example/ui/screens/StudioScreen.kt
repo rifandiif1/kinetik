@@ -4,11 +4,10 @@ import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,34 +22,31 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.AudioFile
-import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.FolderZip
-import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.RocketLaunch
-import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.SettingsEthernet
 import androidx.compose.material.icons.filled.VideoFile
-import androidx.compose.material.icons.filled.VideoLibrary
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -61,24 +57,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.data.model.CameraPreset
-import com.example.data.model.LanguageSkin
 import com.example.domain.LyricTimestampParser
 import com.example.ui.StudioUiState
-import com.example.ui.components.VsCodePreviewCard
 import com.example.ui.theme.BorderHairline
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.OledBlack
 import com.example.ui.theme.SurfaceCard
-import com.example.ui.theme.SurfaceCardHigh
 import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.SyntaxAmber
 import com.example.ui.theme.SyntaxBlue
 import com.example.ui.theme.SyntaxCrimson
 import com.example.ui.theme.SyntaxEmerald
@@ -87,7 +83,9 @@ import com.example.ui.theme.SyntaxViolet
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import java.io.File
 import java.util.Locale
+import kotlin.math.abs
 
 @Composable
 fun StudioScreen(
@@ -96,602 +94,587 @@ fun StudioScreen(
     onPickAudio: () -> Unit,
     onTogglePlay: () -> Unit,
     onSeekAudio: (Double) -> Unit,
-    onSongTitleChange: (String) -> Unit,
-    onArtistChange: (String) -> Unit,
-    onFileNameChange: (String) -> Unit,
-    onFnNameChange: (String) -> Unit,
-    onSelectSkin: (LanguageSkin) -> Unit,
-    onUpdateClipTiming: (Double, Double) -> Unit,
-    onSelectCameraPreset: (CameraPreset) -> Unit,
-    onUpdateDarkFx: (Float) -> Unit,
-    onUpdateMonitorFx: (Float) -> Unit,
-    onUpdateBlur: (Float) -> Unit,
-    onUpdateFps: (Int) -> Unit,
-    onUpdateTiktokHd: (Boolean) -> Unit,
-    onUpdateHighlightWord: (String) -> Unit,
-    onCompileCodeForDialog: () -> String,
-    onSaveDraft: () -> Unit,
-    onExportZip: () -> Unit,
+    onRawLrcChanged: (String) -> Unit,
+    onClearRawLrc: () -> Unit,
+    onPickLrcFile: () -> Unit,
+    onNudgeSync: (Double) -> Unit,
+    onResetSync: () -> Unit,
     onDispatchGitHub: () -> Unit,
-    onOpenLyricsTab: () -> Unit,
     onOpenGitHubTab: () -> Unit
 ) {
-    var showCompiledCode by remember { mutableStateOf(false) }
-    var compiledSnapshot by remember { mutableStateOf("") }
     var showGuideDialog by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+    val activeLyric = remember(state.lyrics, state.audioPositionSec) {
+        state.lyrics.lastOrNull {
+            state.audioPositionSec >= it.startSec && state.audioPositionSec <= it.endSec + 0.15
+        }
+    }
+    val nextLyric = remember(state.lyrics, state.audioPositionSec) {
+        state.lyrics.firstOrNull { it.startSec > state.audioPositionSec }
+    }
+
+    val isReadyToRender = state.media != null && state.lyrics.isNotEmpty()
+
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
     ) {
         Column(
-            modifier = Modifier.widthIn(max = 640.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 680.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Hero Studio Header
+            // ── Compact Top Header ──
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Text(
-                        text = "KINETICODE STUDIO",
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 11.sp,
-                        color = SyntaxBlue,
-                        letterSpacing = 1.4.sp
-                    )
-                    Text(
-                        text = "VS Code 3D Lyric Renderer",
+                        text = "KinetiCode",
                         style = MaterialTheme.typography.headlineMedium,
                         color = TextPrimary
                     )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    IconButton(
-                        onClick = { showGuideDialog = true },
+                    Row(
                         modifier = Modifier
-                            .testTag("open_guide_button")
-                            .clip(CircleShape)
-                            .background(SurfaceCard)
-                            .border(1.dp, BorderHairline, CircleShape)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(SyntaxEmerald.copy(alpha = 0.16f))
+                            .border(1.dp, SyntaxEmerald.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.HelpOutline,
-                            contentDescription = "Panduan cara penggunaan",
-                            tint = SyntaxBlue
+                            Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = SyntaxEmerald,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = "SERBA OTOMATIS",
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SyntaxEmerald
                         )
                     }
-                    IconButton(
-                        onClick = onSaveDraft,
-                        modifier = Modifier
-                            .testTag("save_draft_button")
-                            .clip(CircleShape)
-                            .background(SurfaceCard)
-                            .border(1.dp, BorderHairline, CircleShape)
+                }
+
+                IconButton(
+                    onClick = { showGuideDialog = true },
+                    modifier = Modifier
+                        .testTag("open_guide_button")
+                        .clip(CircleShape)
+                        .background(SurfaceCard)
+                        .border(1.dp, BorderHairline, CircleShape)
+                ) {
+                    Icon(
+                        Icons.Filled.HelpOutline,
+                        contentDescription = "Panduan cara pakai",
+                        tint = SyntaxGold
+                    )
+                }
+            }
+
+            // ── GitHub Connection Reminder (only shown if not yet connected) ──
+            if (!state.githubConfig.isComplete) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(SyntaxAmber.copy(alpha = 0.10f))
+                        .border(1.dp, SyntaxAmber.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.Save,
-                            contentDescription = "Simpan draft lokal",
-                            tint = SyntaxGold
+                            Icons.Filled.SettingsEthernet,
+                            contentDescription = null,
+                            tint = SyntaxAmber,
+                            modifier = Modifier.size(18.dp)
                         )
+                        Text(
+                            text = "Hubungkan GitHub dulu (sekali saja) untuk render otomatis.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextPrimary
+                        )
+                    }
+                    TextButton(
+                        onClick = onOpenGitHubTab,
+                        modifier = Modifier.testTag("setup_github_banner_button")
+                    ) {
+                        Text("Setup", color = SyntaxAmber, fontWeight = FontWeight.Bold)
                     }
                 }
             }
 
-            // 1. Media Upload & Audio Preview Card
-            Card(
-                colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(
-                        width = 1.dp,
-                        brush = Brush.linearGradient(listOf(SyntaxBlue.copy(alpha = 0.45f), SyntaxViolet.copy(alpha = 0.35f))),
-                        shape = RoundedCornerShape(18.dp)
-                    )
+            // ═══════════════════════════════════════════════════════
+            // STEP 1 — UPLOAD LAGU / VIDEO BACKSOUND
+            // ═══════════════════════════════════════════════════════
+            StepCard(
+                stepNumber = "1",
+                title = "Pilih Lagu atau Video Backsound",
+                done = state.media != null
             ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Button(
+                        onClick = onPickVideo,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SyntaxBlue,
+                            contentColor = OledBlack
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(vertical = 13.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("pick_video_button")
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            val thumbBitmap = remember(state.media?.videoThumbnailPath) {
-                                state.media?.videoThumbnailPath?.let { path ->
-                                    runCatching { BitmapFactory.decodeFile(path)?.asImageBitmap() }.getOrNull()
-                                }
-                            }
-                            if (thumbBitmap != null) {
-                                Image(
-                                    bitmap = thumbBitmap,
-                                    contentDescription = "Preview video terpilih",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .border(1.dp, SyntaxEmerald.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
-                                )
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(SurfaceCardHigh),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = if (state.media?.isVideo == true) Icons.Filled.VideoFile else Icons.Filled.AudioFile,
-                                        contentDescription = "Media sumber",
-                                        tint = if (state.media != null) SyntaxEmerald else SyntaxBlue
-                                    )
-                                }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "1. Pilih Video atau Musik",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = TextPrimary
-                                )
-                                Text(
-                                    text = state.media?.displayName ?: "Pilih video galeri (.MP4) atau audio (.MP3/.WAV) — hasil render video ada di GitHub Actions",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (state.media != null) SyntaxEmerald else TextSecondary,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-
-                    if (state.media != null) {
-                        val sizeMb = state.media.sizeBytes / (1024.0 * 1024.0)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(OledBlack)
-                                .border(1.dp, BorderHairline, RoundedCornerShape(12.dp))
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(
-                                onClick = onTogglePlay,
-                                modifier = Modifier.testTag("preview_audio_play_button")
-                            ) {
-                                Icon(
-                                    imageVector = if (state.isPlayingAudio) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                    contentDescription = if (state.isPlayingAudio) "Jeda audio" else "Putar audio",
-                                    tint = SyntaxGold
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Slider(
-                                    value = state.audioPositionSec.toFloat().coerceIn(0f, state.media.durationSec.toFloat().coerceAtLeast(1f)),
-                                    onValueChange = { onSeekAudio(it.toDouble()) },
-                                    valueRange = 0f..state.media.durationSec.toFloat().coerceAtLeast(1f),
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = SyntaxBlue,
-                                        activeTrackColor = SyntaxBlue,
-                                        inactiveTrackColor = SurfaceCardHigh
-                                    ),
-                                    modifier = Modifier.height(26.dp)
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = LyricTimestampParser.formatTimestamp(state.audioPositionSec),
-                                        fontFamily = JetBrainsMonoFamily,
-                                        fontSize = 10.sp,
-                                        color = SyntaxBlue
-                                    )
-                                    Text(
-                                        text = "${LyricTimestampParser.formatTimestamp(state.media.durationSec)} · ${String.format(Locale.US, "%.1f", sizeMb)} MB",
-                                        fontFamily = JetBrainsMonoFamily,
-                                        fontSize = 10.sp,
-                                        color = TextMuted
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = onPickVideo,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("pick_video_button"),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = SyntaxBlue,
-                                contentColor = OledBlack
-                            ),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(Icons.Filled.VideoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Pilih Video", fontSize = 13.sp)
-                        }
-
-                        Button(
-                            onClick = onPickAudio,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("upload_media_button"),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = SyntaxViolet,
-                                contentColor = OledBlack
-                            ),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(Icons.Filled.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Pilih Musik", fontSize = 13.sp)
-                        }
+                        Icon(Icons.Filled.VideoFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Pilih Video", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     }
 
                     OutlinedButton(
-                        onClick = onOpenLyricsTab,
+                        onClick = onPickAudio,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(vertical = 13.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("pick_audio_button")
+                    ) {
+                        Icon(
+                            Icons.Filled.AudioFile,
+                            contentDescription = null,
+                            tint = SyntaxEmerald,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Pilih Musik", color = SyntaxEmerald, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
+                }
+
+                val media = state.media
+                if (media != null) {
+                    val thumbBitmap = remember(media.videoThumbnailPath) {
+                        media.videoThumbnailPath?.let { path ->
+                            runCatching {
+                                if (File(path).exists()) BitmapFactory.decodeFile(path)?.asImageBitmap() else null
+                            }.getOrNull()
+                        }
+                    }
+
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp)
-                            .testTag("goto_lyrics_button"),
-                        shape = RoundedCornerShape(12.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(SurfaceCard)
+                            .border(1.dp, SyntaxEmerald.copy(alpha = 0.40f), RoundedCornerShape(12.dp))
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = "Lanjut ke Lirik & Timestamp (${state.lyrics.size} baris)",
-                            color = if (state.lyrics.isEmpty()) SyntaxGold else SyntaxEmerald,
-                            fontSize = 13.sp
-                        )
-                    }
-                }
-            }
-
-            // 2. Track & IDE Skin Identity
-            SectionCard(title = "2. Identitas Lagu & Skin IDE") {
-                OutlinedTextField(
-                    value = state.songTitle,
-                    onValueChange = onSongTitleChange,
-                    label = { Text("Judul Lagu (Brand Native di VS Code)") },
-                    placeholder = { Text("mis. About You / Lonely December") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("song_title_input")
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedTextField(
-                        value = state.fileName,
-                        onValueChange = onFileNameChange,
-                        label = { Text("Nama File Tab") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = state.fnName,
-                        onValueChange = onFnNameChange,
-                        label = { Text("Nama Fungsi") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedTextField(
-                        value = state.artistName,
-                        onValueChange = onArtistChange,
-                        label = { Text("Artis (opsional)") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1.2f)
-                    )
-                    OutlinedTextField(
-                        value = String.format(Locale.US, "%.1f", state.durationSec),
-                        onValueChange = { raw ->
-                            raw.toDoubleOrNull()?.let { onUpdateClipTiming(state.startSec, it) }
-                        },
-                        label = { Text("Durasi (detik)") },
-                        singleLine = true,
-                        modifier = Modifier.weight(0.8f)
-                    )
-                }
-
-                Text(
-                    text = "Bahasa Pemrograman (Full-Color One Dark Pro)",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = TextSecondary
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    LanguageSkin.entries.forEach { skin ->
-                        val selected = state.languageSkin == skin
-                        FilterChip(
-                            selected = selected,
-                            onClick = { onSelectSkin(skin) },
-                            label = {
-                                Text(
-                                    text = "${skin.fileIcon} ${skin.displayName}",
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontSize = 12.sp
+                        if (thumbBitmap != null) {
+                            Image(
+                                bitmap = thumbBitmap,
+                                contentDescription = "Thumbnail video",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(SyntaxEmerald.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (media.isVideo) Icons.Filled.VideoFile else Icons.Filled.AudioFile,
+                                    contentDescription = null,
+                                    tint = SyntaxEmerald
                                 )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = SyntaxBlue.copy(alpha = 0.22f),
-                                selectedLabelColor = SyntaxBlue
-                            ),
-                            modifier = Modifier.testTag("skin_chip_${skin.extension}")
-                        )
-                    }
-                }
-            }
-
-            // 3. Look & 3D Camera Choreography Knobs (Production Lessons #5, #6, #7)
-            SectionCard(title = "3. Kamera 3D & Grade Cinema OLED") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CameraPreset.entries.forEach { preset ->
-                        val selected = state.lookConfig.cameraPreset == preset
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (selected) SyntaxViolet.copy(alpha = 0.16f) else SurfaceCard)
-                                .border(
-                                    1.dp,
-                                    if (selected) SyntaxViolet else BorderHairline,
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .clickable { onSelectCameraPreset(preset) }
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
-                                .testTag("camera_preset_${preset.name.lowercase()}"),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(preset.label, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
-                                Text(preset.subtitle, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                             }
+                        }
+
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "bold ${preset.camBold}",
+                                text = media.displayName,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Durasi ${LyricTimestampParser.formatTimestamp(media.durationSec)} · ${formatSize(media.sizeBytes)}",
                                 fontFamily = JetBrainsMonoFamily,
                                 fontSize = 11.sp,
-                                color = if (selected) SyntaxViolet else TextMuted
+                                color = SyntaxEmerald
+                            )
+                        }
+
+                        IconButton(
+                            onClick = onTogglePlay,
+                            modifier = Modifier
+                                .testTag("play_pause_media_button")
+                                .clip(CircleShape)
+                                .background(SyntaxBlue.copy(alpha = 0.2f))
+                        ) {
+                            Icon(
+                                imageVector = if (state.isPlayingAudio) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = if (state.isPlayingAudio) "Jeda" else "Putar",
+                                tint = SyntaxBlue
                             )
                         }
                     }
-                }
-
-                Spacer(Modifier.height(4.dp))
-
-                KnobRow(
-                    label = "Dark Cinema Grade (Teks tetap Full Color)",
-                    checked = state.lookConfig.darkFx > 0.5f,
-                    onCheckedChange = { onUpdateDarkFx(if (it) 1.0f else 0.0f) }
-                )
-                KnobRow(
-                    label = "Filmed Monitor FX (Scanline + Refresh Band)",
-                    checked = state.lookConfig.monitorFx > 0.5f,
-                    onCheckedChange = { onUpdateMonitorFx(if (it) 1.0f else 0.0f) }
-                )
-                KnobRow(
-                    label = "TikTok HD 60fps Anti-Burik (Rec.709, AQ-3)",
-                    checked = state.lookConfig.makeTiktokHd,
-                    onCheckedChange = onUpdateTiktokHd
-                )
-
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Optical Blur / Pro-Mist", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-                        Text(
-                            text = String.format(Locale.US, "%.2f", state.lookConfig.blurAmount),
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 12.sp,
-                            color = SyntaxBlue
-                        )
-                    }
-                    Slider(
-                        value = state.lookConfig.blurAmount,
-                        onValueChange = onUpdateBlur,
-                        valueRange = 1.0f..1.65f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = SyntaxBlue,
-                            activeTrackColor = SyntaxBlue
-                        )
+                } else {
+                    Text(
+                        text = "Upload potongan lagu (.mp3/.wav) atau video (.mp4) untuk backsound. Durasi & judul terdeteksi otomatis.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted
                     )
                 }
+            }
 
+            // ═══════════════════════════════════════════════════════
+            // STEP 2 — TEMPEL LIRIK LRC (AUTO-SYNC KE AWAL LAGU)
+            // ═══════════════════════════════════════════════════════
+            StepCard(
+                stepNumber = "2",
+                title = "Tempel Lirik LRC",
+                done = state.lyrics.isNotEmpty()
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Master FPS:", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-                    FilterChip(
-                        selected = state.lookConfig.fps == 60,
-                        onClick = { onUpdateFps(60) },
-                        label = { Text("60 FPS (Cepat di CI)", fontFamily = JetBrainsMonoFamily, fontSize = 11.sp) }
-                    )
-                    FilterChip(
-                        selected = state.lookConfig.fps == 120,
-                        onClick = { onUpdateFps(120) },
-                        label = { Text("120 FPS (Master)", fontFamily = JetBrainsMonoFamily, fontSize = 11.sp) }
-                    )
-                }
-
-                OutlinedTextField(
-                    value = state.lookConfig.highlightWord,
-                    onValueChange = onUpdateHighlightWord,
-                    label = { Text("Highlight Word Climax (opsional)") },
-                    placeholder = { Text("mis. remember / kamu") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            // 4. Live VS Code Preview Card
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Preview Kode OLED (${state.previewCodeLines.size} baris)",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = TextPrimary
-                    )
-                    TextButton(
-                        onClick = {
-                            compiledSnapshot = onCompileCodeForDialog()
-                            showCompiledCode = true
-                        },
-                        modifier = Modifier.testTag("inspect_choreography_button")
-                    ) {
-                        Icon(Icons.Filled.Code, contentDescription = null, modifier = Modifier.size(16.dp), tint = SyntaxGold)
-                        Spacer(Modifier.width(4.dp))
-                        Text("Lihat choreography.js", color = SyntaxGold, fontSize = 12.sp)
-                    }
-                }
-
-                VsCodePreviewCard(
-                    songTitle = state.songTitle,
-                    fileName = state.fileName,
-                    fnName = state.fnName,
-                    skin = state.languageSkin,
-                    lines = state.previewCodeLines
-                )
-            }
-
-            // 5. Render Action Bar (GitHub Actions Dispatch + Local ZIP Export)
-            Card(
-                colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, BorderHairline, RoundedCornerShape(18.dp))
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Siap Render di GitHub Actions", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                        val connected = state.githubConfig.isComplete
-                        Text(
-                            text = if (connected) "${state.githubConfig.owner}/${state.githubConfig.repo}" else "Belum terhubung",
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 11.sp,
-                            color = if (connected) SyntaxEmerald else SyntaxCrimson,
-                            modifier = Modifier.clickable { onOpenGitHubTab() }
-                        )
-                    }
-
                     Button(
-                        onClick = onDispatchGitHub,
-                        enabled = !state.isBusy,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(54.dp)
-                            .testTag("dispatch_render_button"),
+                        onClick = {
+                            val clip = clipboard.getText()?.text
+                            if (!clip.isNullOrBlank()) {
+                                onRawLrcChanged(clip)
+                            }
+                        },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = SyntaxEmerald,
+                            containerColor = SyntaxViolet,
                             contentColor = OledBlack
                         ),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier.testTag("paste_lrc_clipboard_button")
                     ) {
-                        Icon(Icons.Filled.RocketLaunch, contentDescription = null, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "Upload & Render di GitHub Actions",
-                            style = MaterialTheme.typography.labelLarge
-                        )
+                        Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Tempel LRC", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
 
                     OutlinedButton(
-                        onClick = onExportZip,
-                        enabled = !state.isBusy,
+                        onClick = onPickLrcFile,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.testTag("import_lrc_file_button")
+                    ) {
+                        Icon(
+                            Icons.Filled.FolderOpen,
+                            contentDescription = null,
+                            tint = SyntaxGold,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text("File .LRC", color = SyntaxGold, fontSize = 12.sp)
+                    }
+
+                    Spacer(Modifier.weight(1f))
+
+                    if (state.rawLrcText.isNotBlank()) {
+                        IconButton(
+                            onClick = onClearRawLrc,
+                            modifier = Modifier.testTag("clear_lrc_button")
+                        ) {
+                            Icon(
+                                Icons.Filled.DeleteOutline,
+                                contentDescription = "Hapus lirik",
+                                tint = SyntaxCrimson
+                            )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = state.rawLrcText,
+                    onValueChange = onRawLrcChanged,
+                    placeholder = {
+                        Text(
+                            text = "[00:01.20] Do you think I have forgotten\n[00:04.60] About you\n[00:08.10] ...",
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 12.sp,
+                            color = TextMuted
+                        )
+                    },
+                    textStyle = TextStyle(
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        color = TextPrimary
+                    ),
+                    minLines = 5,
+                    maxLines = 9,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SyntaxBlue,
+                        unfocusedBorderColor = BorderHairline,
+                        focusedContainerColor = OledBlack,
+                        unfocusedContainerColor = OledBlack,
+                        cursorColor = SyntaxBlue
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("lrc_paste_input")
+                )
+
+                // Auto-Sync Status Pill
+                if (state.lyrics.isNotEmpty()) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("export_zip_button"),
-                        shape = RoundedCornerShape(14.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(SyntaxEmerald.copy(alpha = 0.12f))
+                            .border(1.dp, SyntaxEmerald.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Filled.FolderZip, contentDescription = null, tint = SyntaxGold, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Export Kit Lengkap (.ZIP) ke Perangkat", color = SyntaxGold)
+                        Icon(
+                            Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            tint = SyntaxEmerald,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = state.syncModeLabel.ifBlank { "${state.lyrics.size} baris siap dirender" },
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 11.sp,
+                            color = SyntaxEmerald,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "Waktu awal otomatis dihitung dari 00:00 saat lagu mulai. Jika LRC berasal dari tengah lagu (misal [01:42.50]), otomatis dipaskan ke awal potongan lagu.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted
+                    )
+                }
+
+                // Live Audio + Lyric Sync Verification Card (only when both Media & LRC are loaded)
+                if (state.media != null && state.lyrics.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(OledBlack)
+                            .border(1.dp, SyntaxBlue.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "CEK SINKRONISASI LAGU",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.sp,
+                                color = SyntaxBlue,
+                                letterSpacing = 1.sp
+                            )
+                            Text(
+                                text = "${LyricTimestampParser.formatTimestamp(state.audioPositionSec)} / ${LyricTimestampParser.formatTimestamp(state.durationSec)}",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 11.sp,
+                                color = TextSecondary
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            IconButton(
+                                onClick = onTogglePlay,
+                                modifier = Modifier
+                                    .testTag("live_sync_play_button")
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(SyntaxBlue)
+                            ) {
+                                Icon(
+                                    imageVector = if (state.isPlayingAudio) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                    contentDescription = if (state.isPlayingAudio) "Jeda" else "Putar",
+                                    tint = OledBlack
+                                )
+                            }
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = activeLyric?.text ?: (nextLyric?.let { "Berikutnya (${LyricTimestampParser.formatTimestamp(it.startSec)}): ${it.text}" } ?: "Putar untuk cek ketepatan lirik"),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (activeLyric != null) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (activeLyric != null) SyntaxGold else TextMuted,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Slider(
+                            value = state.audioPositionSec.toFloat().coerceIn(0f, state.durationSec.toFloat().coerceAtLeast(1f)),
+                            onValueChange = { onSeekAudio(it.toDouble()) },
+                            valueRange = 0f..state.durationSec.toFloat().coerceAtLeast(1f),
+                            colors = SliderDefaults.colors(
+                                thumbColor = SyntaxBlue,
+                                activeTrackColor = SyntaxBlue,
+                                inactiveTrackColor = BorderHairline
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        // Optional subtle micro-nudge row so user can fine-tune if their audio cut has a tiny offset
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Geser tipis:",
+                                fontSize = 11.sp,
+                                color = TextMuted
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TextButton(
+                                    onClick = { onNudgeSync(-0.2) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.testTag("nudge_minus_button")
+                                ) {
+                                    Text("-0.2s", fontFamily = JetBrainsMonoFamily, fontSize = 11.sp, color = SyntaxBlue)
+                                }
+                                TextButton(
+                                    onClick = onResetSync,
+                                    enabled = abs(state.userNudgeSec) >= 0.05,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.testTag("nudge_reset_button")
+                                ) {
+                                    val label = if (abs(state.userNudgeSec) < 0.05) {
+                                        "0.0s"
+                                    } else {
+                                        val s = if (state.userNudgeSec > 0) "+" else ""
+                                        "${s}${String.format(Locale.US, "%.1f", state.userNudgeSec)}s"
+                                    }
+                                    Text(label, fontFamily = JetBrainsMonoFamily, fontSize = 11.sp, color = SyntaxGold)
+                                }
+                                TextButton(
+                                    onClick = { onNudgeSync(0.2) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.testTag("nudge_plus_button")
+                                ) {
+                                    Text("+0.2s", fontFamily = JetBrainsMonoFamily, fontSize = 11.sp, color = SyntaxBlue)
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
-        }
-    }
-
-    if (showCompiledCode) {
-        AlertDialog(
-            onDismissRequest = { showCompiledCode = false },
-            containerColor = SurfaceElevated,
-            title = {
-                Text("choreography.js (Engine v10)", fontFamily = JetBrainsMonoFamily, fontSize = 15.sp, color = SyntaxGold)
-            },
-            text = {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(380.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(OledBlack)
-                        .border(1.dp, BorderHairline, RoundedCornerShape(10.dp))
-                        .verticalScroll(rememberScrollState())
-                        .horizontalScroll(rememberScrollState())
-                        .padding(10.dp)
+            // ═══════════════════════════════════════════════════════
+            // STEP 3 — 1 TOMBOL RENDER OTOMATIS
+            // ═══════════════════════════════════════════════════════
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(SurfaceElevated)
+                    .border(1.dp, BorderHairline, RoundedCornerShape(18.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    Icon(
+                        Icons.Filled.AutoAwesome,
+                        contentDescription = null,
+                        tint = SyntaxGold,
+                        modifier = Modifier.size(16.dp)
+                    )
                     Text(
-                        text = compiledSnapshot,
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp,
-                        color = TextPrimary
+                        text = "Otomatis: VS Code 3D OLED · Full Color · Kamera Beat · TikTok HD 60fps",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
                     )
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showCompiledCode = false }) {
-                    Text("Tutup", color = SyntaxBlue)
+
+                Button(
+                    onClick = onDispatchGitHub,
+                    enabled = !state.isBusy && (if (state.githubConfig.isComplete) isReadyToRender else true),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (state.githubConfig.isComplete) SyntaxEmerald else SyntaxAmber,
+                        contentColor = OledBlack,
+                        disabledContainerColor = SurfaceCard,
+                        disabledContentColor = TextMuted
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(vertical = 16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dispatch_github_button")
+                ) {
+                    Icon(
+                        imageVector = if (state.githubConfig.isComplete) Icons.Filled.CloudUpload else Icons.Filled.SettingsEthernet,
+                        contentDescription = null
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = when {
+                            !state.githubConfig.isComplete -> "Hubungkan GitHub Dulu"
+                            state.media == null -> "Pilih Lagu / Video Dulu"
+                            state.lyrics.isEmpty() -> "Tempel Lirik LRC Dulu"
+                            else -> "Render Video Otomatis"
+                        },
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
+                    )
                 }
             }
-        )
+
+            Spacer(Modifier.height(12.dp))
+        }
     }
 
     if (showGuideDialog) {
@@ -699,21 +682,19 @@ fun StudioScreen(
             onDismissRequest = { showGuideDialog = false },
             containerColor = SurfaceElevated,
             title = {
-                Text("Panduan Pakai KinetiCode", style = MaterialTheme.typography.titleLarge, color = SyntaxGold)
+                Text("Cara Pakai (Serba Otomatis)", style = MaterialTheme.typography.titleLarge, color = SyntaxGold)
             },
             text = {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(380.dp)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    GuideStep("1. Setup GitHub (Sekali Saja)", "Buka tab GitHub → masukkan Username, Nama Repo (harus sudah ada README/branch main), dan Personal Access Token (PAT scope repo + workflow) → ketuk Test Koneksi → ketuk Install Skill.")
-                    GuideStep("2. Pilih Video atau Musik", "Di tab Studio, ketuk Pilih Video (.MP4 dari galeri) atau Pilih Musik (.MP3/.WAV). Audio akan diekstrak otomatis saat render di GitHub Actions.")
-                    GuideStep("3. Isi Lirik & Timestamp", "Di tab Lyrics, tempel LRC/SRT, import file .lrc/.srt, atau tambah manual lalu putar lagu dan ketuk TAP SYNC di tiap baris.")
-                    GuideStep("4. Upload 4x Paralel & Render", "Kembali ke tab Studio → pilih bahasa kode & gaya kamera → ketuk Upload & Render di GitHub Actions. File media besar otomatis dipecah per 2 MB dan diupload 4 koneksi paralel.")
-                    GuideStep("5. Download MP4 Langsung (6x Turbo)", "Buka tab Renders → ketuk Refresh → setelah status SELESAI · SUKSES, ketuk Download MP4 Langsung (6x Turbo) untuk unduh paralel 6 koneksi dan simpan otomatis ke Galeri (Movies/KinetiCode), lalu ketuk Putar.")
+                    GuideStep("1. Setup GitHub (Sekali Saja)", "Buka tab GitHub → isi Username, Nama Repo, dan PAT (scope repo + workflow) → ketuk Test Koneksi → ketuk Install Skill.")
+                    GuideStep("2. Pilih Lagu / Video Backsound", "Pilih potongan lagu (.mp3/.wav) atau video (.mp4) di tab Buat. Durasi dan judul terdeteksi otomatis.")
+                    GuideStep("3. Tempel Lirik LRC", "Ketuk Tempel LRC (atau pilih file .lrc). Waktu awal otomatis dihitung dari 00:00 saat lagu mulai dan dipaskan ke potongan lagu Anda.")
+                    GuideStep("4. Render & Download Langsung", "Ketuk Render Video Otomatis → pantau di tab Hasil → setelah selesai ketuk Download MP4 Langsung (6x Turbo) agar tersimpan ke Galeri (Movies/KinetiCode).")
                 }
             },
             confirmButton = {
@@ -722,6 +703,58 @@ fun StudioScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun StepCard(
+    stepNumber: String,
+    title: String,
+    done: Boolean,
+    content: @Composable () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                width = 1.dp,
+                color = if (done) SyntaxEmerald.copy(alpha = 0.45f) else BorderHairline,
+                shape = RoundedCornerShape(18.dp)
+            )
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(if (done) SyntaxEmerald else SyntaxBlue.copy(alpha = 0.22f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (done) "✓" else stepNumber,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (done) OledBlack else SyntaxBlue
+                    )
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary
+                )
+            }
+            content()
+        }
     }
 }
 
@@ -741,40 +774,9 @@ private fun GuideStep(title: String, body: String) {
     }
 }
 
-@Composable
-private fun SectionCard(
-    title: String,
-    content: @Composable () -> Unit
-) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
-        shape = RoundedCornerShape(18.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, BorderHairline, RoundedCornerShape(18.dp))
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(text = title, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-            content()
-        }
-    }
-}
-
-@Composable
-private fun KnobRow(
-    label: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(text = label, style = MaterialTheme.typography.bodyMedium, color = TextSecondary, modifier = Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
-    }
+private fun formatSize(bytes: Long): String {
+    if (bytes <= 0L) return "-"
+    val mb = bytes / (1024.0 * 1024.0)
+    return if (mb >= 1.0) String.format(Locale.US, "%.1f MB", mb)
+    else String.format(Locale.US, "%.0f KB", bytes / 1024.0)
 }

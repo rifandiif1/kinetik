@@ -113,7 +113,11 @@ object ChoreographyCompiler {
     fun compile(input: CompileInput): String {
         val sortedLyrics = input.lyrics.sortedBy { it.startSec }
         val maxLyricEnd = sortedLyrics.maxOfOrNull { it.endSec } ?: 12.0
-        val duration = max(input.durationSec, maxLyricEnd + 2.4).coerceAtLeast(8.0)
+        val duration = if (input.durationSec >= 5.0) {
+            input.durationSec
+        } else {
+            max(input.durationSec, maxLyricEnd + 1.2).coerceAtLeast(6.0)
+        }
         val totalFrames = (duration * 120.0).roundToInt()
 
         val brand = input.songTitle.trim().uppercase(Locale.US).ifBlank { "UNTITLED" }
@@ -334,8 +338,12 @@ object ChoreographyCompiler {
                 LyricLine(startSec = 4.10, endSec = 7.40, text = "about you", isHero = true)
             )
         }
-        val firstT = (sortedLyrics.first().startSec).coerceAtLeast(0.42)
-        val headerEnd = min(0.38, firstT - 0.04).coerceAtLeast(0.24)
+        val firstT = sortedLyrics.first().startSec
+        val headerEnd = if (firstT >= 0.45) {
+            0.36
+        } else {
+            min(0.18, max(0.06, firstT - 0.02))
+        }
         val specs = mutableListOf<CodeLineSpec>()
 
         // Line 01: Function signature
@@ -426,10 +434,15 @@ object ChoreographyCompiler {
                     else -> "#e5c07b"
                 }
 
-                val prefixDur = min(0.28, (segT1 - segT0) * 0.24)
-                val closeDur = min(0.14, (segT1 - segT0) * 0.12)
-                val bodyT0 = segT0 + prefixDur
+                // Anticipate the code prefix (e.g. `await sing(`) slightly BEFORE segT0 so the
+                // actual quoted lyric text begins typing at the exact vocal timestamp `segT0`!
+                val prevEnd = specs.lastOrNull()?.endT ?: headerEnd
+                val idealPrefixDur = if (isFirstChunk) 0.22 else 0.12
+                val prefixStart = max(prevEnd + 0.01, segT0 - idealPrefixDur)
+                val bodyT0 = max(segT0, prefixStart + 0.05)
+                val closeDur = min(0.12, max(0.05, (segT1 - bodyT0) * 0.10))
                 val bodyT1 = (segT1 - closeDur).coerceAtLeast(bodyT0 + 0.18)
+                val prefixSpan = max(0.04, bodyT0 - prefixStart)
 
                 val lineTokens = mutableListOf<CodeTokenSpec>()
                 var colBeforeString = 0
@@ -437,31 +450,31 @@ object ChoreographyCompiler {
                 if (isFirstChunk) {
                     when (skin) {
                         LanguageSkin.RUST -> {
-                            lineTokens += CodeTokenSpec("let ", "kw", segT0, segT0 + prefixDur * 0.35)
-                            lineTokens += CodeTokenSpec(verb, "fn", segT0 + prefixDur * 0.35, segT0 + prefixDur * 0.72)
-                            lineTokens += CodeTokenSpec(" = ", "punct", segT0 + prefixDur * 0.72, bodyT0)
+                            lineTokens += CodeTokenSpec("let ", "kw", prefixStart, prefixStart + prefixSpan * 0.35)
+                            lineTokens += CodeTokenSpec(verb, "fn", prefixStart + prefixSpan * 0.35, prefixStart + prefixSpan * 0.72)
+                            lineTokens += CodeTokenSpec(" = ", "punct", prefixStart + prefixSpan * 0.72, bodyT0)
                             colBeforeString = 4 + verb.length + 3
                         }
                         LanguageSkin.PYTHON -> {
-                            lineTokens += CodeTokenSpec("await ", "kw", segT0, segT0 + prefixDur * 0.45)
-                            lineTokens += CodeTokenSpec(verb, "fn", segT0 + prefixDur * 0.45, segT0 + prefixDur * 0.85)
-                            lineTokens += CodeTokenSpec("(", "brGold", segT0 + prefixDur * 0.85, bodyT0)
+                            lineTokens += CodeTokenSpec("await ", "kw", prefixStart, prefixStart + prefixSpan * 0.45)
+                            lineTokens += CodeTokenSpec(verb, "fn", prefixStart + prefixSpan * 0.45, prefixStart + prefixSpan * 0.85)
+                            lineTokens += CodeTokenSpec("(", "brGold", prefixStart + prefixSpan * 0.85, bodyT0)
                             colBeforeString = 6 + verb.length + 1
                         }
                         LanguageSkin.KOTLIN -> {
-                            lineTokens += CodeTokenSpec("emit", "fn", segT0, segT0 + prefixDur * 0.65)
-                            lineTokens += CodeTokenSpec("(", "brGold", segT0 + prefixDur * 0.65, bodyT0)
+                            lineTokens += CodeTokenSpec("emit", "fn", prefixStart, prefixStart + prefixSpan * 0.65)
+                            lineTokens += CodeTokenSpec("(", "brGold", prefixStart + prefixSpan * 0.65, bodyT0)
                             colBeforeString = 5
                         }
                         else -> {
-                            lineTokens += CodeTokenSpec("await ", "kw", segT0, segT0 + prefixDur * 0.45)
-                            lineTokens += CodeTokenSpec(verb, "fn", segT0 + prefixDur * 0.45, segT0 + prefixDur * 0.85)
-                            lineTokens += CodeTokenSpec("(", "brGold", segT0 + prefixDur * 0.85, bodyT0)
+                            lineTokens += CodeTokenSpec("await ", "kw", prefixStart, prefixStart + prefixSpan * 0.45)
+                            lineTokens += CodeTokenSpec(verb, "fn", prefixStart + prefixSpan * 0.45, prefixStart + prefixSpan * 0.85)
+                            lineTokens += CodeTokenSpec("(", "brGold", prefixStart + prefixSpan * 0.85, bodyT0)
                             colBeforeString = 6 + verb.length + 1
                         }
                     }
                 } else {
-                    lineTokens += CodeTokenSpec("  + ", "punct", segT0, bodyT0)
+                    lineTokens += CodeTokenSpec("  + ", "punct", prefixStart, bodyT0)
                     colBeforeString = 4
                 }
 

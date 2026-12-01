@@ -2,10 +2,9 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,11 +20,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -46,7 +46,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -57,6 +59,7 @@ import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.OledBlack
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfaceElevated
+import com.example.ui.theme.SyntaxAmber
 import com.example.ui.theme.SyntaxBlue
 import com.example.ui.theme.SyntaxEmerald
 import com.example.ui.theme.SyntaxGold
@@ -78,14 +81,21 @@ fun GitHubScreen(
     var branch by remember { mutableStateOf(state.githubConfig.branch) }
     var token by remember { mutableStateOf(state.githubConfig.token) }
     var showToken by remember { mutableStateOf(false) }
-    var showWorkflowDialog by remember { mutableStateOf(false) }
+    var showManualRepoFields by remember { mutableStateOf(state.githubConfig.owner.isBlank() || state.githubConfig.repo.isBlank()) }
+    val clipboard = LocalClipboardManager.current
 
     LaunchedEffect(state.githubConfig) {
         if (owner.isBlank() && state.githubConfig.owner.isNotBlank()) owner = state.githubConfig.owner
         if (repo.isBlank() && state.githubConfig.repo.isNotBlank()) repo = state.githubConfig.repo
         if (state.githubConfig.branch.isNotBlank()) branch = state.githubConfig.branch
         if (token.isBlank() && state.githubConfig.token.isNotBlank()) token = state.githubConfig.token
+        if (state.githubConfig.owner.isNotBlank() && state.githubConfig.repo.isNotBlank()) {
+            showManualRepoFields = false
+        }
     }
+
+    val hasAutoRepo = owner.isNotBlank() && repo.isNotBlank()
+    val isFullyReady = state.githubConfig.isComplete
 
     Column(
         modifier = Modifier
@@ -100,20 +110,113 @@ fun GitHubScreen(
         ) {
             Column {
                 Text(
-                    text = "CLOUD RUNNER SETUP",
+                    text = "REPO PRIBADI OTOMATIS",
                     fontFamily = JetBrainsMonoFamily,
                     fontSize = 11.sp,
-                    color = SyntaxGold,
+                    color = SyntaxEmerald,
                     letterSpacing = 1.4.sp
                 )
                 Text(
-                    text = "GitHub Actions Runner",
+                    text = "Koneksi GitHub",
                     style = MaterialTheme.typography.headlineMedium,
                     color = TextPrimary
                 )
             }
 
-            // Connection Form
+            // ── Status Banner: Already Auto-Bound & Ready! ──
+            if (isFullyReady) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, SyntaxEmerald.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                Icons.Filled.CheckCircle,
+                                contentDescription = null,
+                                tint = SyntaxEmerald,
+                                modifier = Modifier.size(30.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "$owner/$repo",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary
+                                )
+                                val wfStatus = when {
+                                    state.repoConnection == null -> "Repo & Token aktif · Siap render"
+                                    state.repoConnection.workflowInstalled -> "Terhubung · Workflow render aktif"
+                                    else -> "Terhubung · Ketuk Update Workflow di bawah"
+                                }
+                                Text(
+                                    text = "branch: ${branch.ifBlank { "main" }} · $wfStatus",
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontSize = 11.sp,
+                                    color = SyntaxEmerald
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onTestConnection,
+                                enabled = !state.isBusy,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("test_github_connection_button")
+                            ) {
+                                Icon(Icons.Filled.Link, contentDescription = null, tint = SyntaxBlue, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Cek Koneksi", color = SyntaxBlue, fontSize = 12.sp)
+                            }
+
+                            if (state.repoConnection?.workflowInstalled != true) {
+                                Button(
+                                    onClick = onInstallSkillKit,
+                                    enabled = !state.isBusy,
+                                    colors = ButtonDefaults.buttonColors(containerColor = SyntaxViolet, contentColor = OledBlack),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("install_workflow_button")
+                                ) {
+                                    Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Install Skill", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = onInstallSkillKit,
+                                    enabled = !state.isBusy,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("install_workflow_button")
+                                ) {
+                                    Icon(Icons.Filled.CloudUpload, contentDescription = null, tint = SyntaxViolet, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Update Skill", color = SyntaxViolet, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── Main Config Card (Super Minimal when Repo is Auto-Filled!) ──
             Card(
                 colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
                 shape = RoundedCornerShape(18.dp),
@@ -125,49 +228,130 @@ fun GitHubScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("Repository Target Render", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-
-                    OutlinedTextField(
-                        value = owner,
-                        onValueChange = {
-                            owner = it
-                            onSaveConfig(it, repo, branch, token)
-                        },
-                        label = { Text("GitHub Username / Owner") },
-                        placeholder = { Text("mis. username-anda") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("github_owner_input")
-                    )
-
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Text(
+                            text = if (hasAutoRepo) "Repo Sama Otomatis" else "Hubungkan Repo Pribadi",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary
+                        )
+                        if (hasAutoRepo) {
+                            TextButton(
+                                onClick = { showManualRepoFields = !showManualRepoFields },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Icon(Icons.Filled.Edit, contentDescription = null, tint = SyntaxBlue, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = if (showManualRepoFields) "Sembunyikan" else "Ubah Repo",
+                                    color = SyntaxBlue,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
+
+                    if (hasAutoRepo && !showManualRepoFields) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(SurfaceCard)
+                                .border(1.dp, BorderHairline, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = SyntaxEmerald, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = "$owner/$repo (${branch.ifBlank { "main" }})",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 12.sp,
+                                color = TextPrimary
+                            )
+                        }
+                    }
+
+                    if (showManualRepoFields) {
                         OutlinedTextField(
-                            value = repo,
+                            value = owner,
                             onValueChange = {
-                                repo = it
-                                onSaveConfig(owner, it, branch, token)
+                                owner = it
+                                onSaveConfig(it, repo, branch, token)
                             },
-                            label = { Text("Nama Repository") },
-                            placeholder = { Text("kineticode-renders") },
+                            label = { Text("GitHub Username") },
+                            placeholder = { Text("username-anda") },
                             singleLine = true,
                             modifier = Modifier
-                                .weight(1.4f)
-                                .testTag("github_repo_input")
+                                .fillMaxWidth()
+                                .testTag("github_owner_input")
                         )
-                        OutlinedTextField(
-                            value = branch,
-                            onValueChange = {
-                                branch = it
-                                onSaveConfig(owner, repo, it, token)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = repo,
+                                onValueChange = {
+                                    repo = it
+                                    onSaveConfig(owner, it, branch, token)
+                                },
+                                label = { Text("Nama Repo") },
+                                placeholder = { Text("nama-repo-anda") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1.4f)
+                                    .testTag("github_repo_input")
+                            )
+                            OutlinedTextField(
+                                value = branch,
+                                onValueChange = {
+                                    branch = it
+                                    onSaveConfig(owner, repo, it, token)
+                                },
+                                label = { Text("Branch") },
+                                singleLine = true,
+                                modifier = Modifier.weight(0.6f)
+                            )
+                        }
+                    }
+
+                    // Token Input + 1-Tap Paste
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Filled.Key, contentDescription = null, tint = SyntaxGold, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = if (token.isBlank()) "Tempel Token GitHub (PAT)" else "Token GitHub (PAT)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = TextPrimary
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                val pasted = clipboard.getText()?.text?.trim()
+                                if (!pasted.isNullOrBlank()) {
+                                    token = pasted
+                                    onSaveConfig(owner, repo, branch, pasted)
+                                }
                             },
-                            label = { Text("Branch") },
-                            singleLine = true,
-                            modifier = Modifier.weight(0.6f)
-                        )
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.testTag("paste_token_button")
+                        ) {
+                            Icon(Icons.Filled.ContentPaste, contentDescription = null, tint = SyntaxViolet, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Tempel", color = SyntaxViolet, fontSize = 12.sp)
+                        }
                     }
 
                     OutlinedTextField(
@@ -176,7 +360,6 @@ fun GitHubScreen(
                             token = it
                             onSaveConfig(owner, repo, branch, it)
                         },
-                        label = { Text("Personal Access Token (PAT)") },
                         placeholder = { Text("ghp_... atau github_pat_...") },
                         singleLine = true,
                         visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
@@ -193,175 +376,51 @@ fun GitHubScreen(
                             .testTag("github_token_input")
                     )
 
+                    if (!isFullyReady) {
+                        Button(
+                            onClick = onTestConnection,
+                            enabled = !state.isBusy && owner.isNotBlank() && repo.isNotBlank() && token.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(containerColor = SyntaxEmerald, contentColor = OledBlack),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("test_github_connection_button")
+                        ) {
+                            Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Hubungkan Sekarang", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            // ── Zero-Setup Tip for Personal Builds ──
+            Card(
+                colors = CardDefaults.cardColors(containerColor = SurfaceCard),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, SyntaxAmber.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Text(
-                        text = "Scope PAT yang dibutuhkan: Classic PAT (repo + workflow) atau Fine-Grained PAT (Contents: Read/Write, Actions: Read/Write, Workflows: Read/Write). Token hanya disimpan lokal di perangkat Anda.",
+                        text = "Cara 100% Tanpa Login di APK (Khusus Pribadi)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = SyntaxGold
+                    )
+                    Text(
+                        text = "1. Repo & workflow render sudah otomatis satu paket di repository yang sama.\n2. Tambahkan 1 GitHub Secret bernama KINETICODE_PAT (isi PAT scope repo + workflow) di Settings → Secrets and variables → Actions repo Anda.\n3. Jalankan Build Android APK → APK yang terpasang otomatis langsung terhubung tanpa perlu ketik apa pun!",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = onTestConnection,
-                            enabled = !state.isBusy,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("test_github_connection_button"),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(Icons.Filled.Link, contentDescription = null, tint = SyntaxBlue, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Test Koneksi", color = SyntaxBlue)
-                        }
-
-                        Button(
-                            onClick = onInstallSkillKit,
-                            enabled = !state.isBusy && state.githubConfig.isComplete,
-                            modifier = Modifier
-                                .weight(1.2f)
-                                .height(48.dp)
-                                .testTag("install_workflow_button"),
-                            colors = ButtonDefaults.buttonColors(containerColor = SyntaxViolet, contentColor = OledBlack),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Install Skill")
-                        }
-                    }
-                }
-            }
-
-            // Connection Status Card
-            state.repoConnection?.let { conn ->
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, SyntaxEmerald.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = SyntaxEmerald, modifier = Modifier.size(28.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(conn.fullName, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                            Text(
-                                text = "${if (conn.isPrivate) "Private" else "Public"} · default: ${conn.defaultBranch} · Workflow: ${if (conn.workflowInstalled) "Terpasang" else "Belum dipasang"}",
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 11.sp,
-                                color = if (conn.workflowInstalled) SyntaxEmerald else SyntaxGold
-                            )
-                        }
-                    }
-                }
-            }
-
-            // What Gets Installed & Workflow Inspector
-            Card(
-                colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, BorderHairline, RoundedCornerShape(18.dp))
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text("Pipeline Otomatis di GitHub Actions", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                    PipelineStepRow("1", ".github/workflows/render-video.yml", "Runner Ubuntu + FFmpeg + Playwright Chromium WebGL2")
-                    PipelineStepRow("2", "studio/engine.js & index.html", "Engine 3D Curved OLED Monitor VS Code v10 (Pro-Mist + DOF)")
-                    PipelineStepRow("3", "studio/scripts/extract_audio_beats.mjs", "Ekstrak audio dari MP3/MP4 + ukur BPM & beat envelopes 120Hz")
-                    PipelineStepRow("4", "studio/scripts/render_120fps.mjs", "Render 1080×1920 + QA Contact Sheet 6×2")
-                    PipelineStepRow("5", "studio/scripts/tiktok_prep.mjs", "Output TikTok HD 60fps Anti-Burik (H.264 High L4.2, Rec.709, AQ-3)")
-
-                    OutlinedButton(
-                        onClick = { showWorkflowDialog = true },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(46.dp)
-                            .testTag("inspect_workflow_yaml_button"),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.Filled.Code, contentDescription = null, tint = SyntaxGold, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Lihat Isi render-video.yml", color = SyntaxGold)
-                    }
                 }
             }
 
             Spacer(Modifier.height(16.dp))
-        }
-    }
-
-    if (showWorkflowDialog) {
-        AlertDialog(
-            onDismissRequest = { showWorkflowDialog = false },
-            containerColor = SurfaceElevated,
-            title = {
-                Text(".github/workflows/render-video.yml", fontFamily = JetBrainsMonoFamily, fontSize = 13.sp, color = SyntaxGold)
-            },
-            text = {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(380.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(OledBlack)
-                        .border(1.dp, BorderHairline, RoundedCornerShape(10.dp))
-                        .verticalScroll(rememberScrollState())
-                        .horizontalScroll(rememberScrollState())
-                        .padding(10.dp)
-                ) {
-                    Text(
-                        text = workflowYaml,
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp,
-                        color = TextPrimary
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showWorkflowDialog = false }) {
-                    Text("Tutup", color = SyntaxBlue)
-                }
-            }
-        )
-    }
-}
-
-@Composable
-private fun PipelineStepRow(step: String, path: String, desc: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(SurfaceCard)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.Top
-    ) {
-        Text(
-            text = step,
-            fontFamily = JetBrainsMonoFamily,
-            fontSize = 11.sp,
-            color = OledBlack,
-            modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
-                .background(SyntaxBlue)
-                .padding(horizontal = 7.dp, vertical = 2.dp)
-        )
-        Column {
-            Text(text = path, fontFamily = JetBrainsMonoFamily, fontSize = 11.sp, color = SyntaxGold)
-            Text(text = desc, style = MaterialTheme.typography.bodySmall, color = TextMuted)
         }
     }
 }
