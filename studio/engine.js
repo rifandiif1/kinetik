@@ -1383,8 +1383,11 @@ export async function createTypographyEngine(canvas) {
   let lastShellLine = -1;
   let lastShellCol = -1;
   function updateShellTexture(t, f0, activeLineIdx, activeCol, kick) {
-    // Throttle massive 3200px shell re-upload to 12Hz or line/column change (~4x faster at 120fps!)
-    const bucket = Math.floor(t * 12.0);
+    const outroCfg = CHOREO.OUTRO_TERMINAL;
+    const inOutro = !!(outroCfg && outroCfg.enabled && t >= outroCfg.startT - 0.08);
+    // Throttle massive 3200px shell re-upload to 12Hz normally, 30Hz during Terminal Outro for silky slide & typing!
+    const shellRate = inOutro ? 30.0 : 12.0;
+    const bucket = Math.floor(t * shellRate);
     if (bucket === lastShellBucket && activeLineIdx === lastShellLine && activeCol === lastShellCol) return;
     lastShellBucket = bucket;
     lastShellLine = activeLineIdx;
@@ -1398,8 +1401,18 @@ export async function createTypographyEngine(canvas) {
     const winW = SHELL_W - BEZEL * 2, winH = SHELL_H - BEZEL * 2;
     const titleH = 92;
     const edX = winX + 124 + 412;
-    const termTop = wyToShell(-485);
+    const edW = winX + winW - edX;
+    const baseTermTop = wyToShell(-485);
     const statusTop = winY + winH - 84;
+
+    // Smooth ease-out expansion of the integrated terminal during Outro execution
+    let outroEase = 0;
+    if (outroCfg && outroCfg.enabled && t >= outroCfg.startT) {
+      const p = clamp((t - outroCfg.startT) / 0.48, 0, 1);
+      outroEase = 1 - Math.pow(1 - p, 3);
+    }
+    const expandedTermTop = wyToShell(-200);
+    const termTop = baseTermTop + (expandedTermTop - baseTermTop) * outroEase;
 
     // Live Git changes badge on Activity Bar (ticks 1 -> 2 when live replace `"please don't call"` commits!)
     const gitBump = META.gitBumpAt ?? 9999; const gitCount = t >= gitBump ? '2' : '1';
@@ -1420,6 +1433,7 @@ export async function createTypographyEngine(canvas) {
     for (const pl of parsedLines) {
       if (pl.blank || t < pl.lineStartT) continue;
       const y = mmTop + pl.lineIdx * mmStep;
+      if (y > termTop - 18) continue;
       for (const ch of pl.chars) {
         if (t < ch.tAppear || ch.ch === ' ') continue;
         c.fillStyle = ch.colorHex;
@@ -1429,23 +1443,100 @@ export async function createTypographyEngine(canvas) {
     }
     c.globalAlpha = 1.0;
 
-    // Live Integrated Terminal
-    const termLines = CHOREO.TERMINAL_LOGS || [
-      { t0: 0.15, t1: 0.55, prefix: `${BRAND.toLowerCase()}@dev `, pCol: '#98c379', text: `~/${BRAND} (main*) $ bun run ${FILE_TITLE}`, col: '#d1d5db' },
-    ];
-    c.font = `500 25px "CascadiaCodeLocal", monospace`;
-    let rowIdx = 0;
-    for (const tl of termLines) {
-      if (t < tl.t0) continue;
-      const u = clamp((t - tl.t0) / (tl.t1 - tl.t0));
-      const shown = tl.text.slice(0, Math.floor(u * tl.text.length));
-      const ty = termTop + 104 + rowIdx * 46;
-      c.fillStyle = tl.pCol;
-      c.fillText(tl.prefix, edX + 38, ty);
-      const pw = c.measureText(tl.prefix).width;
-      c.fillStyle = tl.col;
-      c.fillText(shown, edX + 38 + pw, ty);
-      rowIdx++;
+    // Live Integrated Terminal (expands smoothly with poetic execution output during Outro)
+    if (outroEase > 0.01) {
+      // Draw elevated obsidian terminal surface covering lower editor pane
+      c.fillStyle = '#05070c';
+      c.fillRect(edX, termTop, edW, statusTop - termTop);
+      // Glowing emerald/blue top separator line
+      c.fillStyle = '#98c379';
+      c.globalAlpha = 0.35 + 0.55 * outroEase;
+      c.fillRect(edX, termTop, edW, 3);
+      c.globalAlpha = 1.0;
+      // Terminal tab header bar
+      c.font = `600 23px "CascadiaCodeLocal", monospace`;
+      c.fillStyle = '#4b5563';
+      c.fillText('PROBLEMS', edX + 38, termTop + 46);
+      c.fillText('OUTPUT', edX + 196, termTop + 46);
+      c.fillStyle = '#e6edf3';
+      c.fillText('TERMINAL', edX + 326, termTop + 46);
+      c.fillStyle = '#98c379';
+      c.fillRect(edX + 326, termTop + 58, 114, 3);
+      c.fillStyle = '#4b5563';
+      c.fillText('DEBUG CONSOLE', edX + 476, termTop + 46);
+
+      // Right-aligned live status badge (RUNNING -> EXIT 0 · DONE)
+      const outroLines = outroCfg.lines || [];
+      const doneLine = outroLines[2];
+      const isFinished = doneLine && t >= doneLine.t1;
+      const badgeTxt = isFinished ? (outroCfg.statusBadge || 'EXIT 0 · DONE') : 'EXECUTING...';
+      const badgeCol = isFinished ? '#98c379' : '#61afef';
+      c.font = `700 20px "CascadiaCodeLocal", monospace`;
+      const bw = c.measureText(badgeTxt).width + 32;
+      const bx = edX + edW - bw - 36;
+      const by = termTop + 18;
+      c.fillStyle = isFinished ? 'rgba(152, 195, 121, 0.16)' : 'rgba(97, 175, 239, 0.16)';
+      c.beginPath(); c.roundRect(bx, by, bw, 36, 8); c.fill();
+      c.strokeStyle = badgeCol;
+      c.lineWidth = 2;
+      c.stroke();
+      c.fillStyle = badgeCol;
+      c.fillText(badgeTxt, bx + 16, by + 25);
+
+      // Render animated Outro Console lines
+      let rowIdx = 0;
+      let cursorX = edX + 38;
+      let cursorY = termTop + 116;
+      for (const ol of outroLines) {
+        if (t < ol.t0) continue;
+        const u = clamp((t - ol.t0) / Math.max(0.05, ol.t1 - ol.t0), 0, 1);
+        const shownCount = Math.ceil(u * ol.text.length);
+        const shown = ol.text.slice(0, shownCount);
+        const ty = termTop + 116 + rowIdx * 56;
+        if (ol.highlight) {
+          // Subtle emerald/gold glow pill behind the poetic outro message
+          c.fillStyle = 'rgba(152, 195, 121, 0.10)';
+          c.beginPath();
+          c.roundRect(edX + 26, ty - 34, edW - 60, 48, 8);
+          c.fill();
+          c.font = `700 30px "CascadiaCodeLocal", monospace`;
+        } else {
+          c.font = `500 27px "CascadiaCodeLocal", monospace`;
+        }
+        c.fillStyle = ol.pCol || '#98c379';
+        c.fillText(ol.prefix || '', edX + 42, ty);
+        const pw = c.measureText(ol.prefix || '').width;
+        c.fillStyle = ol.col || '#e6edf3';
+        c.fillText(shown, edX + 42 + pw, ty);
+        cursorX = edX + 42 + pw + c.measureText(shown).width + 8;
+        cursorY = ty;
+        rowIdx++;
+      }
+
+      // Crisp blinking white terminal block cursor
+      const blinkOn = Math.floor(t * 2.6) % 2 === 0;
+      if (blinkOn && rowIdx > 0) {
+        c.fillStyle = '#ffffff';
+        c.fillRect(cursorX, cursorY - 26, 15, 30);
+      }
+    } else {
+      const termLines = CHOREO.TERMINAL_LOGS || [
+        { t0: 0.15, t1: 0.55, prefix: `${BRAND.toLowerCase()}@dev `, pCol: '#98c379', text: `~/${BRAND} (main*) $ bun run ${FILE_TITLE}`, col: '#d1d5db' },
+      ];
+      c.font = `500 25px "CascadiaCodeLocal", monospace`;
+      let rowIdx = 0;
+      for (const tl of termLines) {
+        if (t < tl.t0) continue;
+        const u = clamp((t - tl.t0) / (tl.t1 - tl.t0));
+        const shown = tl.text.slice(0, Math.floor(u * tl.text.length));
+        const ty = termTop + 104 + rowIdx * 46;
+        c.fillStyle = tl.pCol;
+        c.fillText(tl.prefix, edX + 38, ty);
+        const pw = c.measureText(tl.prefix).width;
+        c.fillStyle = tl.col;
+        c.fillText(shown, edX + 38 + pw, ty);
+        rowIdx++;
+      }
     }
 
     // Live Status Bar (clipped to window bottom corners)

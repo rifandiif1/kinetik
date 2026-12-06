@@ -195,4 +195,53 @@ class EnhancedLrcAndCodeGenTest {
         assertFalse("Should not emit colored cursorColor", compiledJs.contains("cursorColor: '#61afef'"))
         assertFalse("Should not emit red cursorColor", compiledJs.contains("cursorColor: '#ff5370'"))
     }
+
+    @Test
+    fun compilesOutroTerminalWithCustomPoeticMessageAndToggle() {
+        val parsed = LyricTimestampParser.parseAndAutoSync(
+            raw = sampleEnhancedLrc,
+            clipDurationSec = 44.0,
+            hasUploadedMedia = true,
+            userNudgeSec = 0.0
+        )
+
+        val enabledJs = ChoreographyCompiler.compile(
+            ChoreographyCompiler.CompileInput(
+                songTitle = "Heaven With You",
+                artistName = "Avenged Sevenfold",
+                fileName = "heavenWithYou.ts",
+                fnName = "avengedSevenfold",
+                languageSkin = LanguageSkin.TYPESCRIPT,
+                durationSec = 44.0,
+                lyrics = parsed.lines,
+                lookConfig = LookConfig(
+                    outroEnabled = true,
+                    outroMessage = "Still waiting for you..."
+                )
+            )
+        )
+        assertTrue("Should export OUTRO_TERMINAL", enabledJs.contains("export const OUTRO_TERMINAL = {"))
+        assertTrue("Outro should be enabled", enabledJs.contains("enabled: true"))
+        assertTrue("Should contain custom poetic message", enabledJs.contains("Still waiting for you..."))
+        assertTrue("Should contain watermark credits in terminal", enabledJs.contains("ig:@rifandifp"))
+
+        val disabledJs = ChoreographyCompiler.compile(
+            ChoreographyCompiler.CompileInput(
+                songTitle = "Heaven With You",
+                artistName = "Avenged Sevenfold",
+                fileName = "heavenWithYou.ts",
+                fnName = "avengedSevenfold",
+                languageSkin = LanguageSkin.TYPESCRIPT,
+                durationSec = 44.0,
+                lyrics = parsed.lines,
+                lookConfig = LookConfig(outroEnabled = false)
+            )
+        )
+        assertTrue("Outro should be disabled when toggled off", disabledJs.contains("enabled: false"))
+
+        val stripped = com.example.ui.components.stripLrcTimestampsToPlainLines(sampleEnhancedLrc)
+        assertFalse("Stripped text must not contain [mm:ss] tags", stripped.contains("[02:"))
+        assertFalse("Stripped text must not contain <mm:ss> tags", stripped.contains("<02:"))
+        assertTrue("Stripped text should keep lyrics", stripped.contains("'Cause with all these things we do"))
+    }
 }

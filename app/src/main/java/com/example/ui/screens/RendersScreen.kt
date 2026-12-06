@@ -1,13 +1,18 @@
 package com.example.ui.screens
 
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,6 +35,7 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
@@ -37,6 +43,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -44,20 +51,26 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.local.RenderProjectEntity
+import com.example.data.local.RenderedVideoItem
 import com.example.data.model.ArtifactItem
 import com.example.data.model.ExtractedArtifactEntry
 import com.example.data.model.WorkflowRunItem
 import com.example.ui.StudioUiState
+import java.io.File
 import com.example.ui.theme.BorderHairline
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.OledBlack
@@ -78,6 +91,7 @@ import java.util.Locale
 fun RendersScreen(
     state: StudioUiState,
     savedProjects: List<RenderProjectEntity>,
+    onRefreshGallery: () -> Unit,
     onRefreshRuns: () -> Unit,
     onQuickDownloadRun: (WorkflowRunItem) -> Unit,
     onInspectArtifacts: (WorkflowRunItem) -> Unit,
@@ -86,22 +100,29 @@ fun RendersScreen(
     onSaveExtractedFile: (ExtractedArtifactEntry) -> Unit,
     onDownloadArtifact: (ArtifactItem) -> Unit,
     onPlaySavedVideo: (String) -> Unit,
+    onShareSavedVideo: (String, String) -> Unit,
     onOpenUrl: (String) -> Unit,
     onLoadDraft: (RenderProjectEntity) -> Unit,
     onDeleteDraft: (Long) -> Unit,
     onOpenGitHubTab: () -> Unit
 ) {
-    Box(
+    BoxWithConstraints(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
     ) {
+        val galleryColumns = if (maxWidth >= 560.dp) 3 else 2
+        val videoRows = remember(state.renderedVideos, galleryColumns) {
+            state.renderedVideos.chunked(galleryColumns)
+        }
+
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 680.dp),
+                .widthIn(max = 720.dp),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // ── 9:16 RENDERED VIDEO GALLERY GRID ──
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -110,29 +131,114 @@ fun RendersScreen(
                 ) {
                     Column {
                         Text(
-                            text = "GITHUB ACTIONS QUEUE",
+                            text = "GALERI 9:16 · MOVIES/KINETICODE",
                             fontFamily = JetBrainsMonoFamily,
                             fontSize = 11.sp,
-                            color = SyntaxEmerald,
+                            color = SyntaxBlue,
                             letterSpacing = 1.4.sp
                         )
                         Text(
-                            text = "Status Render & Artifact",
+                            text = "Hasil Render (${state.renderedVideos.size})",
                             style = MaterialTheme.typography.headlineMedium,
                             color = TextPrimary
                         )
                     }
                     IconButton(
-                        onClick = onRefreshRuns,
-                        enabled = !state.isBusy && state.githubConfig.isComplete,
+                        onClick = {
+                            onRefreshGallery()
+                            if (state.githubConfig.isComplete) onRefreshRuns()
+                        },
+                        enabled = !state.isBusy,
                         modifier = Modifier
                             .testTag("refresh_runs_button")
                             .clip(CircleShape)
                             .background(SurfaceCard)
                             .border(1.dp, BorderHairline, CircleShape)
                     ) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh status GitHub Actions", tint = SyntaxBlue)
+                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh galeri dan status", tint = SyntaxBlue)
                     }
+                }
+            }
+
+            if (state.isLoadingRenderedVideos && state.renderedVideos.isEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(SurfaceElevated)
+                            .border(1.dp, BorderHairline, RoundedCornerShape(14.dp))
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(color = SyntaxBlue, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                        Text("Memuat galeri video 9:16...", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    }
+                }
+            } else if (state.renderedVideos.isEmpty()) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, BorderHairline, RoundedCornerShape(16.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(Icons.Filled.Movie, contentDescription = null, tint = SyntaxBlue, modifier = Modifier.size(30.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("Belum ada video di Galeri KinetiCode", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                                Text(
+                                    "Video yang selesai dirender di HP atau diunduh dari GitHub akan tampil otomatis di sini sebagai kartu 9:16.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                items(videoRows, key = { row -> row.joinToString("_") { it.id } }) { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        rowItems.forEach { video ->
+                            RenderedVideo916Card(
+                                item = video,
+                                onPlay = { onPlaySavedVideo(video.contentUri) },
+                                onShare = { onShareSavedVideo(video.contentUri, video.displayName) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        repeat(galleryColumns - rowItems.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+
+            // ── GITHUB ACTIONS CLOUD RENDER QUEUE HEADER ──
+            item {
+                Spacer(Modifier.height(4.dp))
+                Column {
+                    Text(
+                        text = "GITHUB ACTIONS QUEUE",
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 11.sp,
+                        color = SyntaxEmerald,
+                        letterSpacing = 1.4.sp
+                    )
+                    Text(
+                        text = "Cloud Render & Artifact",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = TextPrimary
+                    )
                 }
             }
 
@@ -643,3 +749,182 @@ private fun LocalProjectCard(
         }
     }
 }
+
+@Composable
+private fun RenderedVideo916Card(
+    item: RenderedVideoItem,
+    onPlay: () -> Unit,
+    onShare: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val thumbBitmap = remember(item.thumbnailPath) {
+        item.thumbnailPath?.let { path ->
+            runCatching {
+                val f = File(path)
+                if (f.exists()) BitmapFactory.decodeFile(path)?.asImageBitmap() else null
+            }.getOrNull()
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .aspectRatio(9f / 16f)
+            .clip(RoundedCornerShape(16.dp))
+            .background(SurfaceCard)
+            .border(1.dp, SyntaxBlue.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+            .clickable { onPlay() }
+            .testTag("gallery_video_card_${item.id}")
+    ) {
+        if (thumbBitmap != null) {
+            Image(
+                bitmap = thumbBitmap,
+                contentDescription = "Thumbnail ${item.displayName}",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(OledBlack),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Filled.Movie, contentDescription = null, tint = SyntaxBlue.copy(alpha = 0.45f), modifier = Modifier.size(38.dp))
+            }
+        }
+
+        // Top & bottom scrim gradients for high contrast overlays
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp)
+                .align(Alignment.TopCenter)
+                .background(Brush.verticalGradient(listOf(OledBlack.copy(alpha = 0.80f), Color.Transparent)))
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(110.dp)
+                .align(Alignment.BottomCenter)
+                .background(Brush.verticalGradient(listOf(Color.Transparent, OledBlack.copy(alpha = 0.92f))))
+        )
+
+        // Top-left FPS + Resolution pills
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = "${item.fps}FPS",
+                fontFamily = JetBrainsMonoFamily,
+                fontSize = 8.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (item.fps >= 120) SyntaxEmerald else SyntaxBlue,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(OledBlack.copy(alpha = 0.78f))
+                    .border(
+                        1.dp,
+                        (if (item.fps >= 120) SyntaxEmerald else SyntaxBlue).copy(alpha = 0.55f),
+                        RoundedCornerShape(5.dp)
+                    )
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
+            )
+            Text(
+                text = item.resolutionLabel,
+                fontFamily = JetBrainsMonoFamily,
+                fontSize = 8.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = SyntaxGold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(OledBlack.copy(alpha = 0.78f))
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
+            )
+        }
+
+        // Top-right Duration pill
+        Text(
+            text = item.durationFormatted,
+            fontFamily = JetBrainsMonoFamily,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Bold,
+            color = TextPrimary,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(8.dp)
+                .clip(RoundedCornerShape(5.dp))
+                .background(OledBlack.copy(alpha = 0.78f))
+                .padding(horizontal = 6.dp, vertical = 2.dp)
+        )
+
+        // Center translucent Play indicator
+        Box(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(OledBlack.copy(alpha = 0.52f))
+                .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.PlayArrow,
+                contentDescription = "Putar video",
+                tint = Color.White,
+                modifier = Modifier.size(26.dp)
+            )
+        }
+
+        // Bottom info + quick Share & Play row
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = item.displayName.substringBeforeLast('.').replace('_', ' '),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = item.sizeFormatted,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 9.sp,
+                    color = TextSecondary
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    IconButton(
+                        onClick = onShare,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(SyntaxBlue.copy(alpha = 0.24f))
+                            .border(1.dp, SyntaxBlue.copy(alpha = 0.6f), CircleShape)
+                            .testTag("share_gallery_video_${item.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Share,
+                            contentDescription = "Bagikan video",
+                            tint = SyntaxBlue,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

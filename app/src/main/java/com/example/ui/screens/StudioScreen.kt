@@ -1,6 +1,11 @@
 package com.example.ui.screens
 
 import android.graphics.BitmapFactory
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -41,8 +46,12 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SettingsEthernet
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -51,11 +60,11 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -63,9 +72,12 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,6 +85,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import com.example.data.remote.LrclibTrack
+import com.example.ui.components.LrclibSearchDialog
+import com.example.ui.components.TapToSyncDialog
+import com.example.ui.components.WaveformTrimmer
+import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
@@ -123,10 +142,15 @@ fun StudioScreen(
     onRawLrcChanged: (String) -> Unit,
     onClearRawLrc: () -> Unit,
     onPickLrcFile: () -> Unit,
+    onApplyTapSyncedLrc: (String) -> Unit,
+    onSearchLrclib: (String) -> Unit,
+    onSelectLrclibTrack: (LrclibTrack) -> Unit,
     onNudgeSync: (Double) -> Unit,
     onResetSync: () -> Unit,
     onUpdateLyricCodeAndBadge: (lyricId: String, customCode: String, badgeText: String, badgeColor: String, useSquiggle: Boolean) -> Unit,
     onUpdateWatermarkText: (String) -> Unit,
+    onUpdateOutroEnabled: (Boolean) -> Unit,
+    onUpdateOutroMessage: (String) -> Unit,
     onOpenLivePreview: () -> Unit,
     onSelectFps: (Int) -> Unit,
     onSelectFast720p: (Boolean) -> Unit,
@@ -136,11 +160,36 @@ fun StudioScreen(
     onOpenGitHubTab: () -> Unit
 ) {
     var showGuideDialog by remember { mutableStateOf(false) }
+    var showTapToSyncDialog by remember { mutableStateOf(false) }
+    var showLrclibSearchDialog by remember { mutableStateOf(false) }
     var editingLyricLineId by remember { mutableStateOf<String?>(null) }
     var editingLineInitialCode by remember { mutableStateOf("") }
     var editingLineNumberLabel by remember { mutableStateOf("") }
     var showEditWatermarkDialog by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
+    val scrollState = rememberScrollState()
+    val coroutineScope = rememberCoroutineScope()
+
+    var step1Y by remember { mutableIntStateOf(0) }
+    var step2Y by remember { mutableIntStateOf(600) }
+    var step3Y by remember { mutableIntStateOf(1400) }
+
+    val activeStepIndex by remember {
+        derivedStateOf {
+            val y = scrollState.value + 160
+            when {
+                y >= step3Y && step3Y > 0 -> 2
+                y >= step2Y && step2Y > 0 -> 1
+                else -> 0
+            }
+        }
+    }
+
+    val showFloatingMiniPlayer by remember(state.media) {
+        derivedStateOf {
+            state.media != null && scrollState.value > (step2Y - 120).coerceAtLeast(240)
+        }
+    }
 
     val clipPosSec = (state.audioPositionSec - state.startSec).coerceIn(0.0, state.durationSec.coerceAtLeast(1.0))
 
@@ -165,65 +214,96 @@ fun StudioScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 680.dp)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // ── Compact Top Header ──
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            // ── Sticky Top Header + Interactive Stepper Progress Bar (1 Media → 2 Lirik → 3 Render) ──
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(OledBlack)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "KinetiCode",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = TextPrimary
-                    )
                     Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(SyntaxEmerald.copy(alpha = 0.16f))
-                            .border(1.dp, SyntaxEmerald.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "KinetiCode",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = TextPrimary
+                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(SyntaxEmerald.copy(alpha = 0.16f))
+                                .border(1.dp, SyntaxEmerald.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Filled.AutoAwesome,
+                                contentDescription = null,
+                                tint = SyntaxEmerald,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = "SERBA OTOMATIS",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SyntaxEmerald
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = { showGuideDialog = true },
+                        modifier = Modifier
+                            .testTag("open_guide_button")
+                            .clip(CircleShape)
+                            .background(SurfaceCard)
+                            .border(1.dp, BorderHairline, CircleShape)
                     ) {
                         Icon(
-                            Icons.Filled.AutoAwesome,
-                            contentDescription = null,
-                            tint = SyntaxEmerald,
-                            modifier = Modifier.size(12.dp)
-                        )
-                        Text(
-                            text = "SERBA OTOMATIS",
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = SyntaxEmerald
+                            Icons.AutoMirrored.Filled.HelpOutline,
+                            contentDescription = "Panduan cara pakai",
+                            tint = SyntaxGold
                         )
                     }
                 }
 
-                IconButton(
-                    onClick = { showGuideDialog = true },
-                    modifier = Modifier
-                        .testTag("open_guide_button")
-                        .clip(CircleShape)
-                        .background(SurfaceCard)
-                        .border(1.dp, BorderHairline, CircleShape)
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.HelpOutline,
-                        contentDescription = "Panduan cara pakai",
-                        tint = SyntaxGold
-                    )
-                }
+                StickyStepperBar(
+                    activeStep = activeStepIndex,
+                    step1Done = state.media != null,
+                    step2Done = state.lyrics.isNotEmpty(),
+                    step3Ready = isReadyToRender,
+                    onJumpToStep = { stepIdx ->
+                        val target = when (stepIdx) {
+                            0 -> step1Y
+                            1 -> step2Y
+                            else -> step3Y
+                        }
+                        coroutineScope.launch {
+                            scrollState.animateScrollTo(target.coerceAtLeast(0))
+                        }
+                    }
+                )
             }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
 
             // ── Recently Rendered / Saved Video Quick-Play Banner ──
             val lastUri = state.lastSavedVideoUri
@@ -274,7 +354,8 @@ fun StudioScreen(
             StepCard(
                 stepNumber = "1",
                 title = "Pilih Lagu atau Video Backsound",
-                done = state.media != null
+                done = state.media != null,
+                modifier = Modifier.onGloballyPositioned { step1Y = it.positionInParent().y.toInt() }
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -444,20 +525,15 @@ fun StudioScreen(
                                 )
                             }
 
-                            RangeSlider(
-                                value = trimStartF..trimEndF,
-                                onValueChange = { range ->
-                                    onTrimRangeChanged(range.start.toDouble(), range.endInclusive.toDouble())
-                                },
-                                valueRange = 0f..totalDur.toFloat(),
-                                colors = SliderDefaults.colors(
-                                    thumbColor = SyntaxGold,
-                                    activeTrackColor = SyntaxGold,
-                                    inactiveTrackColor = BorderHairline
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("media_trim_range_slider")
+                            WaveformTrimmer(
+                                peaks = state.waveformPeaks,
+                                isLoadingWaveform = state.isLoadingWaveform,
+                                totalDurationSec = totalDur,
+                                startSec = state.startSec,
+                                endSec = state.trimEndSec,
+                                playheadSec = state.audioPositionSec,
+                                onTrimRangeChanged = onTrimRangeChanged,
+                                onSeekAudio = onSeekAudio
                             )
 
                             Row(
@@ -594,12 +670,13 @@ fun StudioScreen(
             }
 
             // ═══════════════════════════════════════════════════════
-            // STEP 2 — TEMPEL LIRIK LRC (AUTO-SYNC KE AWAL LAGU)
+            // STEP 2 — TEMPEL LIRIK LRC / CARI ONLINE / TAP-TO-SYNC
             // ═══════════════════════════════════════════════════════
             StepCard(
                 stepNumber = "2",
-                title = "Tempel Lirik LRC",
-                done = state.lyrics.isNotEmpty()
+                title = "Lirik LRC, Cari Online & Tap-to-Sync",
+                done = state.lyrics.isNotEmpty(),
+                modifier = Modifier.onGloballyPositioned { step2Y = it.positionInParent().y.toInt() }
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -618,28 +695,28 @@ fun StudioScreen(
                             contentColor = OledBlack
                         ),
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         modifier = Modifier.testTag("paste_lrc_clipboard_button")
                     ) {
-                        Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Tempel LRC", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Tempel LRC", fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
                     }
 
                     OutlinedButton(
                         onClick = onPickLrcFile,
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         modifier = Modifier.testTag("import_lrc_file_button")
                     ) {
                         Icon(
                             Icons.Filled.FolderOpen,
                             contentDescription = null,
                             tint = SyntaxGold,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
-                        Spacer(Modifier.width(5.dp))
-                        Text("File .LRC", color = SyntaxGold, fontSize = 12.sp)
+                        Spacer(Modifier.width(4.dp))
+                        Text("File .LRC", color = SyntaxGold, fontSize = 11.5.sp)
                     }
 
                     Spacer(Modifier.weight(1f))
@@ -655,6 +732,48 @@ fun StudioScreen(
                                 tint = SyntaxCrimson
                             )
                         }
+                    }
+                }
+
+                // Online LRCLIB Synced Search + Manual Tap-to-Sync Studio row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { showLrclibSearchDialog = true },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SyntaxBlue.copy(alpha = 0.18f),
+                            contentColor = SyntaxBlue
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .border(1.dp, SyntaxBlue.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                            .testTag("open_lrclib_search_button")
+                    ) {
+                        Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Cari Lirik Online", fontWeight = FontWeight.Bold, fontSize = 11.5.sp, maxLines = 1)
+                    }
+
+                    Button(
+                        onClick = { showTapToSyncDialog = true },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SyntaxEmerald.copy(alpha = 0.16f),
+                            contentColor = SyntaxEmerald
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .border(1.dp, SyntaxEmerald.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                            .testTag("open_tap_to_sync_button")
+                    ) {
+                        Icon(Icons.Filled.TouchApp, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Tap-to-Sync", fontWeight = FontWeight.Bold, fontSize = 11.5.sp, maxLines = 1)
                     }
                 }
 
@@ -907,17 +1026,100 @@ fun StudioScreen(
             }
 
             // ═══════════════════════════════════════════════════════
-            // STEP 3 — LIVE PREVIEW 3D & RENDER 120 FPS CEPAT
+            // STEP 3 — OUTRO TERMINAL, LIVE PREVIEW 3D & RENDER 120 FPS
             // ═══════════════════════════════════════════════════════
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onGloballyPositioned { step3Y = it.positionInParent().y.toInt() }
                     .clip(RoundedCornerShape(18.dp))
                     .background(SurfaceElevated)
                     .border(1.dp, BorderHairline, RoundedCornerShape(18.dp))
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Outro Terminal Execution Card
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(OledBlack)
+                        .border(
+                            1.dp,
+                            if (state.lookConfig.outroEnabled) SyntaxEmerald.copy(alpha = 0.40f) else BorderHairline,
+                            RoundedCornerShape(12.dp)
+                        )
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                Icons.Filled.Terminal,
+                                contentDescription = null,
+                                tint = if (state.lookConfig.outroEnabled) SyntaxEmerald else TextMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = "Outro Animasi Terminal",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "Munculkan konsol eksekusi puitis di akhir video",
+                                    fontSize = 10.5.sp,
+                                    color = TextMuted
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = state.lookConfig.outroEnabled,
+                            onCheckedChange = onUpdateOutroEnabled,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = OledBlack,
+                                checkedTrackColor = SyntaxEmerald,
+                                uncheckedThumbColor = TextMuted,
+                                uncheckedTrackColor = SurfaceCard
+                            ),
+                            modifier = Modifier.testTag("toggle_terminal_outro_switch")
+                        )
+                    }
+
+                    if (state.lookConfig.outroEnabled) {
+                        OutlinedTextField(
+                            value = state.lookConfig.outroMessage,
+                            onValueChange = onUpdateOutroMessage,
+                            label = { Text("Pesan Penutup Terminal (Opsional)", fontSize = 11.sp) },
+                            placeholder = {
+                                Text("✓ Done: Still thinking of you...", fontFamily = JetBrainsMonoFamily, fontSize = 11.5.sp, color = TextMuted)
+                            },
+                            singleLine = true,
+                            textStyle = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 12.sp, color = SyntaxGold),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = SyntaxEmerald,
+                                unfocusedBorderColor = BorderHairline,
+                                focusedContainerColor = SurfaceCard,
+                                unfocusedContainerColor = SurfaceCard,
+                                cursorColor = Color.White,
+                                focusedLabelColor = SyntaxEmerald,
+                                unfocusedLabelColor = TextSecondary
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("outro_terminal_message_input")
+                        )
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1143,7 +1345,31 @@ fun StudioScreen(
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
+            // Extra bottom clearance so Floating Mini-Player never covers Step 3 buttons
+            Spacer(Modifier.height(82.dp))
+            }
+        }
+
+        // ── FLOATING MINI-PLAYER AUDIO DOCK (Appears when scrolled past Step 1) ──
+        AnimatedVisibility(
+            visible = showFloatingMiniPlayer,
+            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .widthIn(max = 680.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            FloatingMiniPlayerDock(
+                title = state.songTitle.ifBlank { state.media?.displayName ?: "Backsound" },
+                subtitle = activeLyric?.text ?: "${LyricTimestampParser.formatTimestamp(clipPosSec)} / ${LyricTimestampParser.formatTimestamp(state.durationSec)}",
+                progressFraction = (clipPosSec / state.durationSec.coerceAtLeast(1.0)).toFloat().coerceIn(0f, 1f),
+                isPlaying = state.isPlayingAudio,
+                hasLyrics = state.lyrics.isNotEmpty(),
+                onTogglePlay = onTogglePlay,
+                onRewind3s = { onSeekAudio((state.audioPositionSec - 3.0).coerceAtLeast(state.startSec)) },
+                onOpenPreview = onOpenLivePreview
+            )
         }
     }
 
@@ -1211,6 +1437,228 @@ fun StudioScreen(
             }
         )
     }
+
+    if (showTapToSyncDialog) {
+        TapToSyncDialog(
+            initialPlainOrLrcText = state.rawLrcText,
+            hasMedia = state.media != null,
+            isPlayingAudio = state.isPlayingAudio,
+            clipPosSec = clipPosSec,
+            trimStartSec = state.startSec,
+            clipDurationSec = state.durationSec,
+            onTogglePlay = onTogglePlay,
+            onSeekAudio = onSeekAudio,
+            onDismiss = { showTapToSyncDialog = false },
+            onApplySyncedLrc = { generated ->
+                onApplyTapSyncedLrc(generated)
+                showTapToSyncDialog = false
+            }
+        )
+    }
+
+    if (showLrclibSearchDialog) {
+        LrclibSearchDialog(
+            initialArtist = state.artistName,
+            initialTitle = state.songTitle,
+            isSearching = state.isSearchingLrclib,
+            results = state.lrclibResults,
+            errorMessage = state.lrclibError,
+            onSearch = onSearchLrclib,
+            onSelectTrack = { track ->
+                onSelectLrclibTrack(track)
+                showLrclibSearchDialog = false
+            },
+            onDismiss = { showLrclibSearchDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun StickyStepperBar(
+    activeStep: Int,
+    step1Done: Boolean,
+    step2Done: Boolean,
+    step3Ready: Boolean,
+    onJumpToStep: (Int) -> Unit
+) {
+    val items = listOf(
+        Triple("1", "Media", step1Done),
+        Triple("2", "Lirik", step2Done),
+        Triple("3", "Render", step3Ready)
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(SurfaceCard)
+            .border(1.dp, BorderHairline, RoundedCornerShape(12.dp))
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        items.forEachIndexed { idx, (num, label, done) ->
+            val isActive = activeStep == idx
+            val accent = when {
+                isActive -> SyntaxBlue
+                done -> SyntaxEmerald
+                else -> TextMuted
+            }
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 36.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(if (isActive) SyntaxBlue.copy(alpha = 0.18f) else Color.Transparent)
+                    .border(
+                        width = if (isActive) 1.dp else 0.dp,
+                        color = if (isActive) SyntaxBlue.copy(alpha = 0.65f) else Color.Transparent,
+                        shape = RoundedCornerShape(9.dp)
+                    )
+                    .clickable { onJumpToStep(idx) }
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                    .testTag("sticky_step_${idx + 1}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                done -> SyntaxEmerald
+                                isActive -> SyntaxBlue
+                                else -> SurfaceElevated
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (done) "✓" else num,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (done || isActive) OledBlack else TextMuted
+                    )
+                }
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = label,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 11.sp,
+                    fontWeight = if (isActive || done) FontWeight.Bold else FontWeight.Normal,
+                    color = accent,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloatingMiniPlayerDock(
+    title: String,
+    subtitle: String,
+    progressFraction: Float,
+    isPlaying: Boolean,
+    hasLyrics: Boolean,
+    onTogglePlay: () -> Unit,
+    onRewind3s: () -> Unit,
+    onOpenPreview: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(SurfaceElevated.copy(alpha = 0.96f))
+            .border(1.dp, SyntaxBlue.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+            .testTag("floating_mini_player_dock")
+    ) {
+        LinearProgressIndicator(
+            progress = { progressFraction },
+            color = SyntaxEmerald,
+            trackColor = SurfaceCard,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            IconButton(
+                onClick = onTogglePlay,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(SyntaxBlue)
+                    .testTag("mini_player_play_pause_button")
+            ) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    contentDescription = if (isPlaying) "Jeda audio" else "Putar audio",
+                    tint = OledBlack
+                )
+            }
+
+            IconButton(
+                onClick = onRewind3s,
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(OledBlack)
+                    .testTag("mini_player_rewind_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Replay,
+                    contentDescription = "Mundur 3 detik",
+                    tint = SyntaxGold,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 10.5.sp,
+                    color = SyntaxEmerald,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (hasLyrics) {
+                IconButton(
+                    onClick = onOpenPreview,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(SyntaxViolet.copy(alpha = 0.22f))
+                        .border(1.dp, SyntaxViolet.copy(alpha = 0.55f), CircleShape)
+                        .testTag("mini_player_open_3d_preview_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PlayCircle,
+                        contentDescription = "Buka Preview 3D",
+                        tint = SyntaxViolet,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -1218,12 +1666,13 @@ private fun StepCard(
     stepNumber: String,
     title: String,
     done: Boolean,
+    modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
         shape = RoundedCornerShape(18.dp),
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .border(
                 width = 1.dp,

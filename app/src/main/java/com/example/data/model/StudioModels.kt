@@ -131,7 +131,9 @@ data class LookConfig(
     val preferFast720p: Boolean = false,
     val makeTiktokHd: Boolean = true,
     val scrollKeepRow: Int = 14,
-    val highlightWord: String = ""
+    val highlightWord: String = "",
+    val outroEnabled: Boolean = true,
+    val outroMessage: String = ""
 )
 
 data class GitHubConfig(

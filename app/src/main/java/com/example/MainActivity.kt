@@ -172,8 +172,11 @@ private fun KinetiCodeApp(
     }
 
     LaunchedEffect(currentRoute, state.githubConfig.isComplete) {
-        if (currentRoute == ROUTE_RENDERS && state.githubConfig.isComplete) {
-            vm.refreshWorkflowRuns()
+        if (currentRoute == ROUTE_RENDERS) {
+            vm.refreshRenderedVideos()
+            if (state.githubConfig.isComplete) {
+                vm.refreshWorkflowRuns()
+            }
         }
     }
 
@@ -300,10 +303,15 @@ private fun KinetiCodeApp(
                                 onPickLrcFile = {
                                     lrcPickerLauncher.launch(arrayOf("text/*", "application/octet-stream"))
                                 },
+                                onApplyTapSyncedLrc = vm::applyTapSyncedLrc,
+                                onSearchLrclib = vm::searchLrclibLyrics,
+                                onSelectLrclibTrack = vm::selectLrclibTrack,
                                 onNudgeSync = vm::nudgeSyncOffset,
                                 onResetSync = vm::resetSyncOffset,
                                 onUpdateLyricCodeAndBadge = vm::updateLyricCodeAndBadge,
                                 onUpdateWatermarkText = vm::updateWatermarkText,
+                                onUpdateOutroEnabled = vm::updateOutroEnabled,
+                                onUpdateOutroMessage = vm::updateOutroMessage,
                                 onOpenLivePreview = vm::openLivePreview,
                                 onSelectFps = vm::updateRenderFps,
                                 onSelectFast720p = vm::updatePreferFast720p,
@@ -334,6 +342,7 @@ private fun KinetiCodeApp(
                             RendersScreen(
                                 state = state,
                                 savedProjects = savedProjects,
+                                onRefreshGallery = vm::refreshRenderedVideos,
                                 onRefreshRuns = vm::refreshWorkflowRuns,
                                 onQuickDownloadRun = vm::quickDownloadRunVideos,
                                 onInspectArtifacts = vm::inspectRunArtifacts,
@@ -361,6 +370,17 @@ private fun KinetiCodeApp(
                                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                         }
                                         context.startActivity(intent)
+                                    }
+                                },
+                                onShareSavedVideo = { uriStr, fileName ->
+                                    runCatching {
+                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "video/mp4"
+                                            putExtra(Intent.EXTRA_STREAM, Uri.parse(uriStr))
+                                            putExtra(Intent.EXTRA_SUBJECT, fileName)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(Intent.createChooser(shareIntent, "Bagikan video KinetiCode"))
                                     }
                                 },
                                 onOpenUrl = { url ->

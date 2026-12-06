@@ -286,6 +286,40 @@ object ChoreographyCompiler {
         sb.appendLine("];")
         sb.appendLine()
 
+        // Poetic Terminal Execution Outro (slides up bottom terminal at the end of the clip)
+        val outroStartT = max(
+            (specs.lastOrNull()?.endT ?: (duration - 2.4)) + 0.12,
+            duration - 2.65
+        ).coerceIn(max(2.0, duration - 3.2), max(2.2, duration - 1.35))
+        val outroPoeticMsg = look.outroMessage.trim().ifBlank {
+            val cleanSong = input.songTitle.trim().takeIf { it.isNotBlank() && !it.equals("UNTITLED", ignoreCase = true) }
+            if (cleanSong != null) "Still playing \"$cleanSong\" in my head..." else "Still thinking of you..."
+        }
+        val cleanCredit = input.watermarkText.trim().removePrefix("//").removePrefix("#").trim()
+            .ifBlank { "KinetiCode · $artist" }
+        val outroSpan = max(1.1, duration - outroStartT)
+        val l1T0 = outroStartT + 0.12
+        val l1T1 = l1T0 + min(0.42, outroSpan * 0.24)
+        val l2T0 = l1T1 + 0.08
+        val l2T1 = l2T0 + min(0.38, outroSpan * 0.20)
+        val l3T0 = l2T1 + 0.10
+        val l3T1 = l3T0 + min(0.68, outroSpan * 0.34)
+        val l4T0 = l3T1 + 0.08
+        val l4T1 = min(duration - 0.12, l4T0 + 0.34).coerceAtLeast(l4T0 + 0.15)
+        sb.appendLine("export const OUTRO_TERMINAL = {")
+        sb.appendLine("  enabled: ${look.outroEnabled},")
+        sb.appendLine("  startT: ${fmt(outroStartT)},")
+        sb.appendLine("  endT: ${fmt(duration)},")
+        sb.appendLine("  statusBadge: 'EXIT 0 · DONE',")
+        sb.appendLine("  lines: [")
+        sb.appendLine("    { t0: ${fmt(l1T0)}, t1: ${fmt(l1T1)}, prefix: '$promptSlug@dev $ ', pCol: '#61afef', text: '${skin.runCommandPrefix} ${jsEscape(fileTitle)}', col: '#e6edf3' },")
+        sb.appendLine("    { t0: ${fmt(l2T0)}, t1: ${fmt(l2T1)}, prefix: '▸ ', pCol: '#c678dd', text: 'running ${jsEscape(fnName)}(${jsEscape(toPascalIdentifier(input.songTitle.takeIf { !it.equals("UNTITLED", true) }.orEmpty(), "Love"))})...', col: '#9ca3af' },")
+        sb.appendLine("    { t0: ${fmt(l3T0)}, t1: ${fmt(l3T1)}, prefix: '✓ Done: ', pCol: '#98c379', text: '${jsEscape(outroPoeticMsg)}', col: '#e5c07b', highlight: true },")
+        sb.appendLine("    { t0: ${fmt(l4T0)}, t1: ${fmt(l4T1)}, prefix: '  ', pCol: '#5c6370', text: '${jsEscape(cleanCredit)}  ·  0 errors  ·  120fps', col: '#56b6c2' },")
+        sb.appendLine("  ],")
+        sb.appendLine("};")
+        sb.appendLine()
+
         sb.appendLine("export const IMPACT_TIMES = [")
         for ((t, s) in impacts) {
             sb.appendLine("  { t: ${fmt(t)}, s: ${fmt(s)} },")
@@ -696,16 +730,27 @@ object ChoreographyCompiler {
             }
         }
 
-        // Poetic silky wide pull-back outro
-        val outroT = max(lastT + 0.60, duration - 1.70).coerceAtMost(duration - 0.35)
-        if (outroT > lastT + 0.35) {
+        // Poetic silky wide pull-back outro (tilts gently toward expanding bottom Terminal panel when enabled)
+        val outroT = max(lastT + 0.55, duration - 2.45).coerceAtMost(duration - 0.50)
+        if (look.outroEnabled) {
+            if (outroT > lastT + 0.30) {
+                shots.add(
+                    outroT to "{ t: ${fmt(outroT)}, dist: ${d(540.0)}, yaw: -0.14, pitch: 0.14, roll: -0.03, fov: 44, trackX: 0.25, panBiasX: -24, panBiasY: -108, curve: 'float' }"
+                )
+            }
             shots.add(
-                outroT to "{ t: ${fmt(outroT)}, dist: ${d(620.0)}, yaw: -0.20, pitch: 0.14, roll: -0.05, fov: 44, trackX: 0.35, panBiasX: -6, panBiasY: -6, curve: 'float' }"
+                duration to "{ t: ${fmt(duration)}, dist: ${d(620.0)}, yaw: -0.18, pitch: 0.16, roll: -0.04, fov: 45, trackX: 0.20, panBiasX: -18, panBiasY: -124, curve: 'float' }"
+            )
+        } else {
+            if (outroT > lastT + 0.35) {
+                shots.add(
+                    outroT to "{ t: ${fmt(outroT)}, dist: ${d(620.0)}, yaw: -0.20, pitch: 0.14, roll: -0.05, fov: 44, trackX: 0.35, panBiasX: -6, panBiasY: -6, curve: 'float' }"
+                )
+            }
+            shots.add(
+                duration to "{ t: ${fmt(duration)}, dist: ${d(760.0)}, yaw: -0.24, pitch: 0.17, roll: -0.06, fov: 45, trackX: 0.28, panBiasX: -6, panBiasY: -10, curve: 'float' }"
             )
         }
-        shots.add(
-            duration to "{ t: ${fmt(duration)}, dist: ${d(760.0)}, yaw: -0.24, pitch: 0.17, roll: -0.06, fov: 45, trackX: 0.28, panBiasX: -6, panBiasY: -10, curve: 'float' }"
-        )
 
         return shots.map { it.second }
     }

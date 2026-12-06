@@ -12,6 +12,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.AppDatabase
 import com.example.data.local.GitHubSettingsStore
 import com.example.data.local.RenderProjectEntity
+import com.example.data.local.RenderedVideoGallery
+import com.example.data.local.RenderedVideoItem
 import com.example.data.model.ArtifactItem
 import com.example.data.model.CameraPreset
 import com.example.data.model.ExtractedArtifactEntry
@@ -23,6 +25,9 @@ import com.example.data.model.MediaFileInfo
 import com.example.data.model.RepoConnectionResult
 import com.example.data.model.WorkflowRunItem
 import com.example.data.remote.GitHubRepository
+import com.example.data.remote.LrclibRepository
+import com.example.data.remote.LrclibTrack
+import com.example.domain.AudioWaveformExtractor
 import com.example.domain.ChoreographyCompiler
 import com.example.domain.LocalZipExporter
 import com.example.domain.LyricTimestampParser
@@ -82,7 +87,14 @@ data class StudioUiState(
     val lastSavedVideoName: String? = null,
     val activeLocalRender: LocalRenderRequest? = null,
     val activeLivePreview: LivePreviewRequest? = null,
-    val watermarkText: String = "// ig:@rifandifp"
+    val watermarkText: String = "// ig:@rifandifp",
+    val waveformPeaks: List<Float> = emptyList(),
+    val isLoadingWaveform: Boolean = false,
+    val isSearchingLrclib: Boolean = false,
+    val lrclibResults: List<LrclibTrack> = emptyList(),
+    val lrclibError: String? = null,
+    val renderedVideos: List<RenderedVideoItem> = emptyList(),
+    val isLoadingRenderedVideos: Boolean = false
 ) {
     val mediaTotalDurationSec: Double
         get() = media?.durationSec?.takeIf { it > 1.0 } ?: durationSec
@@ -113,6 +125,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val dao = db.renderProjectDao()
     private val settingsStore = GitHubSettingsStore(appContext)
     private val githubRepo = GitHubRepository()
+    private val lrclibRepo = LrclibRepository()
 
     private val _uiState = MutableStateFlow(StudioUiState())
     val uiState: StateFlow<StudioUiState> = _uiState.asStateFlow()
@@ -122,6 +135,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private var mediaPlayer: MediaPlayer? = null
     private var tickerJob: Job? = null
+    private var waveformJob: Job? = null
+    private var lrclibJob: Job? = null
 
     private var autoCheckedRepoKey: String = ""
     private var userEditedTitle: Boolean = false
@@ -154,6 +169,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
+        refreshRenderedVideos()
     }
 
     fun clearMessages() {
@@ -291,11 +307,28 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     durationSec = nextDuration,
                     audioPositionSec = 0.0,
                     userNudgeSec = 0.0,
+                    waveformPeaks = emptyList(),
+                    isLoadingWaveform = true,
                     statusMessage = "Backsound dimuat (${LyricTimestampParser.formatTimestamp(nextDuration)})",
                     errorMessage = null
                 )
                 applyAutoSyncState(base, base.rawLrcText, userNudgeSec = 0.0)
             }
+            extractWaveformForCurrentMedia(uri, info.durationSec)
+        }
+    }
+
+    private fun extractWaveformForCurrentMedia(uri: Uri, durationSec: Double) {
+        waveformJob?.cancel()
+        waveformJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingWaveform = true) }
+            val peaks = AudioWaveformExtractor.extractPeaks(
+                context = appContext,
+                mediaUri = uri,
+                durationSec = durationSec,
+                barCount = 96
+            )
+            _uiState.update { it.copy(waveformPeaks = peaks, isLoadingWaveform = false) }
         }
     }
 
@@ -472,6 +505,87 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun resetSyncOffset() {
         _uiState.update { state ->
             applyAutoSyncState(state, state.rawLrcText, userNudgeSec = 0.0)
+        }
+    }
+
+    fun applyTapSyncedLrc(generatedLrc: String) {
+        if (generatedLrc.isBlank()) return
+        stopAudioPlayback()
+        _uiState.update { state ->
+            val synced = applyAutoSyncState(state.copy(errorMessage = null), generatedLrc, userNudgeSec = 0.0)
+            synced.copy(
+                statusMessage = "Tap-to-Sync selesai! ${synced.lyrics.size} baris diterapkan."
+            )
+        }
+    }
+
+    fun searchLrclibLyrics(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return
+        lrclibJob?.cancel()
+        lrclibJob = viewModelScope.launch {
+            _uiState.update { it.copy(isSearchingLrclib = true, lrclibError = null) }
+            val res = lrclibRepo.searchLyrics(query = trimmed)
+            res.onSuccess { list ->
+                _uiState.update {
+                    it.copy(
+                        isSearchingLrclib = false,
+                        lrclibResults = list,
+                        lrclibError = if (list.isEmpty()) "Tidak ditemukan lirik untuk \"$trimmed\"." else null
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isSearchingLrclib = false,
+                        lrclibError = err.message ?: "Gagal menghubungi LRCLIB. Periksa koneksi internet."
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectLrclibTrack(track: LrclibTrack) {
+        val chosenLyrics = track.syncedLyrics?.takeIf { it.isNotBlank() }
+            ?: track.plainLyrics?.takeIf { it.isNotBlank() }
+            ?: return
+        _uiState.update { state ->
+            val nextArtist = if (state.artistName.isBlank()) track.artistName else state.artistName
+            val nextTitle = if (state.songTitle.isBlank() || state.songTitle.equals("UNTITLED", true)) track.trackName else state.songTitle
+            val prepared = state.copy(
+                artistName = nextArtist,
+                songTitle = nextTitle,
+                errorMessage = null
+            )
+            val synced = applyAutoSyncState(prepared, chosenLyrics, userNudgeSec = 0.0)
+            synced.copy(
+                statusMessage = if (track.hasSyncedLyrics) {
+                    "Lirik .LRC '${track.trackName}' diimpor otomatis!"
+                } else {
+                    "Teks lirik polos diimpor. Gunakan Tap-to-Sync untuk atur irama."
+                }
+            )
+        }
+    }
+
+    fun updateOutroEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(lookConfig = it.lookConfig.copy(outroEnabled = enabled)) }
+    }
+
+    fun updateOutroMessage(message: String) {
+        _uiState.update { it.copy(lookConfig = it.lookConfig.copy(outroMessage = message)) }
+    }
+
+    fun refreshRenderedVideos() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingRenderedVideos = true) }
+            val cur = _uiState.value
+            val list = RenderedVideoGallery.loadRenderedVideos(
+                context = appContext,
+                extraRecentUri = cur.lastSavedVideoUri,
+                extraRecentName = cur.lastSavedVideoName
+            )
+            _uiState.update { it.copy(renderedVideos = list, isLoadingRenderedVideos = false) }
         }
     }
 
@@ -839,6 +953,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             )
             applyAutoSyncState(base, restoredLrc, userNudgeSec = 0.0)
         }
+        if (restoredMedia != null) {
+            extractWaveformForCurrentMedia(Uri.parse(restoredMedia.uriString), restoredMedia.durationSec)
+        }
     }
 
     fun deleteDraft(id: Long) {
@@ -1006,6 +1123,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     statusMessage = "Selesai! Video tersimpan di Galeri (Movies/KinetiCode/$fileName)."
                 )
             }
+            refreshRenderedVideos()
         } else if (fallbackCachePath != null) {
             val entry = ExtractedArtifactEntry(
                 fileName = fileName,
@@ -1335,6 +1453,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         statusMessage = "$savedCount video MP4 berhasil diunduh ke Galeri (Movies/KinetiCode)!"
                     )
                 }
+                refreshRenderedVideos()
             } else {
                 // Android 7-9 fallback: open artifact modal with extracted MP4 buttons ready for SAF CreateDocument
                 _uiState.update {
@@ -1366,6 +1485,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         statusMessage = "Tersimpan di Galeri: Movies/KinetiCode/${entry.fileName}"
                     )
                 }
+                refreshRenderedVideos()
             } else {
                 _uiState.update { it.copy(isBusy = false, busyMessage = "") }
                 onFallbackSaf(entry)
