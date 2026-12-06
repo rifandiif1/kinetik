@@ -17,10 +17,34 @@ private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
+fun ensureFirebaseAppInitialized(context: Context): Boolean {
+    val appCtx = context.applicationContext ?: context
+    return try {
+        if (FirebaseApp.getApps(appCtx).isNotEmpty()) {
+            true
+        } else {
+            val initialized = FirebaseApp.initializeApp(appCtx)
+            if (initialized == null) {
+                Log.e(
+                    TAG,
+                    "FirebaseApp.initializeApp returned null — google-services.json resources (google_app_id) are missing from this APK build."
+                )
+                false
+            } else {
+                true
+            }
+        }
+    } catch (e: Exception) {
+        Log.e(TAG, "Failed to initialize default FirebaseApp", e)
+        false
+    }
+}
+
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
-        if (FirebaseApp.getApps(context).isEmpty()) {
-            FirebaseApp.initializeApp(context)
+        if (!ensureFirebaseAppInitialized(context)) {
+            Log.e(TAG, "Skipping App Check setup because default FirebaseApp could not be initialized.")
+            return
         }
 
         if (BuildConfig.DEBUG) {

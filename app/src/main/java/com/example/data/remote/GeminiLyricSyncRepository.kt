@@ -6,6 +6,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import android.util.Log
+import com.example.util.ensureFirebaseAppInitialized
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -186,6 +187,12 @@ class GeminiLyricSyncRepository {
         artistName: String,
         onProgress: (String) -> Unit
     ): AiWordSyncResult = withContext(Dispatchers.IO) {
+        if (!ensureFirebaseAppInitialized(context)) {
+            throw IllegalStateException(
+                "Firebase belum terinisialisasi karena file app/google-services.json tidak ikut terpasang saat APK ini dibuild. " +
+                    "Install APK langsung dari AI Studio, atau tambahkan secret GOOGLE_SERVICES_JSON_BASE64 di GitHub Actions lalu rebuild APK."
+            )
+        }
         val safeDur = clipDurationSec.coerceIn(1.0, 210.0)
         onProgress("Mengekstrak audio klip (${String.format(Locale.US, "%.1f", safeDur)}s)...")
         val wavBytes = extractTrimmedMonoWav(

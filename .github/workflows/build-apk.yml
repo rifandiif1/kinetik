@@ -96,6 +96,27 @@ jobs:
             echo "Status PAT: Belum diset di Secrets (repo sudah otomatis terisi; tinggal tempel PAT 1x di tab GitHub APK atau tambahkan secret KINETICODE_PAT)"
           fi
 
+      - name: Configure Firebase (app/google-services.json)
+        env:
+          GS_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          GS_JSON_RAW: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GS_JSON_B64" ]; then
+            echo "Menulis app/google-services.json dari secret GOOGLE_SERVICES_JSON_BASE64..."
+            echo "$GS_JSON_B64" | base64 -d > app/google-services.json
+          elif [ -n "$GS_JSON_RAW" ]; then
+            echo "Menulis app/google-services.json dari secret GOOGLE_SERVICES_JSON..."
+            printf '%s' "$GS_JSON_RAW" > app/google-services.json
+          fi
+
+          if [ -f "app/google-services.json" ] && ! grep -q "remixed-project-id" app/google-services.json; then
+            echo "Status Firebase: app/google-services.json ditemukan dan siap untuk AI Sinkron Per-Kata!"
+            echo "FIREBASE_CONFIGURED=true" >> "$GITHUB_ENV"
+          else
+            echo "::warning::app/google-services.json tidak ditemukan di repo maupun GitHub Secrets! APK tetap dibuild, tetapi fitur AI Sinkron Per-Kata membutuhkan secret GOOGLE_SERVICES_JSON_BASE64 (atau GOOGLE_SERVICES_JSON) di GitHub repository Secrets."
+            echo "FIREBASE_CONFIGURED=false" >> "$GITHUB_ENV"
+          fi
+
       - name: Build Debug APK
         if: ${{ github.event.inputs.build_type != 'release' }}
         run: |
@@ -154,6 +175,11 @@ jobs:
           echo "" >> "$GITHUB_STEP_SUMMARY"
           ls -lh dist/*.apk >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${FIREBASE_CONFIGURED:-false}" = "true" ]; then
+            echo "- Status Firebase AI: **Aktif** (\`app/google-services.json\` terpasang)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- Status Firebase AI: **Belum Aktif** (\`app/google-services.json\` tidak ditemukan — tambahkan GitHub Secret \`GOOGLE_SERVICES_JSON_BASE64\` atau \`GOOGLE_SERVICES_JSON\` lalu jalankan ulang workflow ini)" >> "$GITHUB_STEP_SUMMARY"
+          fi
           echo "APK dipublikasikan ke **GitHub Releases** (tanpa kuota Actions Artifact):" >> "$GITHUB_STEP_SUMMARY"
           echo "- Halaman Release: ${RELEASE_URL}" >> "$GITHUB_STEP_SUMMARY"
           echo "- Download Langsung APK: ${DIRECT_DL}" >> "$GITHUB_STEP_SUMMARY"
