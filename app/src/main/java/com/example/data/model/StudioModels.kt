@@ -163,7 +163,8 @@ data class ArtifactItem(
     val sizeInBytes: Long,
     val archiveDownloadUrl: String,
     val expired: Boolean,
-    val createdAt: String
+    val createdAt: String,
+    val isDirectAsset: Boolean = false
 )
 
 data class ExtractedArtifactEntry(

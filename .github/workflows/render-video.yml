@@ -43,6 +43,9 @@ jobs:
   render:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    permissions:
+      contents: write
+      actions: write
 
     steps:
       - name: Checkout repository
@@ -168,11 +171,38 @@ jobs:
             node "$SCRIPTS_DIR/tiktok_prep.mjs" "$MASTER_MP4" "$TIKTOK_MP4"
           fi
 
-      - name: Upload Rendered Videos & QA Contact Sheet
-        uses: actions/upload-artifact@v4
-        with:
-          name: kineticode-${{ inputs.slug }}-${{ inputs.job_id }}
-          path: |
-            work_render/output/*.mp4
-            work_render/qa/qa_contact_sheet.jpg
-          retention-days: 14
+      - name: Publish Rendered Videos to GitHub Release (Zero Artifact Quota)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SLUG: ${{ inputs.slug }}
+          JOB_ID: ${{ inputs.job_id }}
+          FPS: ${{ inputs.fps }}
+        run: |
+          set -e
+          TAG="render-run-${{ github.run_id }}"
+          FILES=(work_render/output/*.mp4)
+          if [ -f "work_render/qa/qa_contact_sheet.jpg" ]; then
+            FILES+=("work_render/qa/qa_contact_sheet.jpg")
+          fi
+          TITLE="KinetiCode Render: ${SLUG} (#${{ github.run_number }})"
+          NOTES=$(printf "Job: \`%s\` · FPS: \`%s\` · Run ID: \`%s\`.\n\nVideo dipublikasikan ke **GitHub Releases** agar bebas dari batas kuota Actions Artifact 500 MB." "${JOB_ID}" "${FPS}" "${{ github.run_id }}")
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+          else
+            gh release create "$TAG" "${FILES[@]}" --title "$TITLE" --notes "$NOTES" --prerelease
+          fi
+          echo "## KinetiCode Video Render Selesai" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Download MP4 langsung (bebas kuota Artifact): https://github.com/${{ github.repository }}/releases/tag/${TAG}" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          ls -lh "${FILES[@]}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Cleanup Old Actions Artifacts (Free Storage Quota)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          IDS=$(gh api --paginate "repos/${{ github.repository }}/actions/artifacts" --jq '.artifacts[].id' 2>/dev/null || true)
+          for ID in $IDS; do
+            gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$ID" >/dev/null 2>&1 || true
+          done

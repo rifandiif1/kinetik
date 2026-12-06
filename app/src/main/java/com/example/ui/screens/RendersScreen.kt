@@ -467,7 +467,13 @@ fun RendersScreen(
                                         color = SyntaxGold
                                     )
                                     Text(
-                                        text = "${String.format(Locale.US, "%.2f", mb)} MB · ${if (art.expired) "Kedaluwarsa" else "Hasil render di GitHub Actions"}",
+                                        text = "${String.format(Locale.US, "%.2f", mb)} MB · ${
+                                            when {
+                                                art.expired -> "Kedaluwarsa"
+                                                art.isDirectAsset -> "GitHub Release (Bebas Kuota Artifact)"
+                                                else -> "Hasil render di GitHub Actions"
+                                            }
+                                        }",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = TextSecondary
                                     )
@@ -484,17 +490,19 @@ fun RendersScreen(
                                         ) {
                                             Icon(Icons.Filled.Movie, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(6.dp))
-                                            Text("Ekstrak & Pilih Video MP4")
+                                            Text(if (art.isDirectAsset) "Unduh File Langsung" else "Ekstrak & Pilih Video MP4")
                                         }
-                                        OutlinedButton(
-                                            onClick = { onDownloadArtifact(art) },
-                                            enabled = !art.expired && !state.isBusy,
-                                            shape = RoundedCornerShape(10.dp),
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Icon(Icons.Filled.FolderZip, contentDescription = null, tint = SyntaxGold, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("Download Semua (.ZIP)", color = SyntaxGold, fontSize = 12.sp)
+                                        if (!art.isDirectAsset) {
+                                            OutlinedButton(
+                                                onClick = { onDownloadArtifact(art) },
+                                                enabled = !art.expired && !state.isBusy,
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Icon(Icons.Filled.FolderZip, contentDescription = null, tint = SyntaxGold, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Download Semua (.ZIP)", color = SyntaxGold, fontSize = 12.sp)
+                                            }
                                         }
                                     } else {
                                         Text(

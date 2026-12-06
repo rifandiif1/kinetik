@@ -37,9 +37,10 @@ object MultiConnectionTransfer {
         authHeader: String?,
         destFile: File,
         threadCount: Int = 6,
+        acceptHeader: String? = null,
         onProgress: (percent: Int, speedMbps: Double, modeLabel: String) -> Unit
     ) = withContext(Dispatchers.IO) {
-        // 1. Resolve redirect cleanly so GitHub's Bearer token is NOT forwarded to signed Azure Blob URL
+        // 1. Resolve redirect cleanly so GitHub's Bearer token is NOT forwarded to signed CDN/Azure Blob URL
         val noRedirectClient = baseClient.newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)
@@ -50,7 +51,10 @@ object MultiConnectionTransfer {
 
         val probeRedirectReq = Request.Builder()
             .url(url)
-            .apply { if (!authHeader.isNullOrBlank()) header("Authorization", authHeader) }
+            .apply {
+                if (!authHeader.isNullOrBlank()) header("Authorization", authHeader)
+                if (!acceptHeader.isNullOrBlank()) header("Accept", acceptHeader)
+            }
             .get()
             .build()
 
@@ -62,7 +66,7 @@ object MultiConnectionTransfer {
                     useAuthOnTarget = false // Pre-signed CDN/Azure URL carries its own SAS token
                 }
             } else if (!resp.isSuccessful) {
-                error("Gagal mengakses artifact (HTTP ${resp.code}).")
+                error("Gagal mengakses file render (HTTP ${resp.code}).")
             }
         }
 
@@ -71,7 +75,10 @@ object MultiConnectionTransfer {
         var supportsRanges = false
         val rangeProbeReq = Request.Builder()
             .url(targetUrl)
-            .apply { if (useAuthOnTarget && !authHeader.isNullOrBlank()) header("Authorization", authHeader) }
+            .apply {
+                if (useAuthOnTarget && !authHeader.isNullOrBlank()) header("Authorization", authHeader)
+                if (useAuthOnTarget && !acceptHeader.isNullOrBlank()) header("Accept", acceptHeader)
+            }
             .header("Range", "bytes=0-0")
             .get()
             .build()

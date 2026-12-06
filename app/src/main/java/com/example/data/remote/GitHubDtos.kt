@@ -132,3 +132,22 @@ data class ArtifactDto(
     @Json(name = "expired") val expired: Boolean = false,
     @Json(name = "created_at") val createdAt: String = ""
 )
+
+@JsonClass(generateAdapter = true)
+data class ReleaseDto(
+    @Json(name = "id") val id: Long,
+    @Json(name = "tag_name") val tagName: String,
+    @Json(name = "name") val name: String? = null,
+    @Json(name = "html_url") val htmlUrl: String = "",
+    @Json(name = "assets") val assets: List<ReleaseAssetDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class ReleaseAssetDto(
+    @Json(name = "id") val id: Long,
+    @Json(name = "name") val name: String,
+    @Json(name = "size") val size: Long,
+    @Json(name = "url") val apiUrl: String,
+    @Json(name = "browser_download_url") val browserDownloadUrl: String = "",
+    @Json(name = "created_at") val createdAt: String = ""
+)

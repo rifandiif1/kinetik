@@ -1291,7 +1291,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(pendingArtifactDownload = null) }
         viewModelScope.launch {
             _uiState.update { it.copy(isBusy = true, busyMessage = "Mengunduh ${artifact.name}...") }
-            val res = githubRepo.downloadArtifactToUri(appContext, cfg, artifact.archiveDownloadUrl, targetUri) { progress ->
+            val res = githubRepo.downloadArtifactToUri(
+                context = appContext,
+                config = cfg,
+                archiveDownloadUrl = artifact.archiveDownloadUrl,
+                targetUri = targetUri,
+                isDirectAsset = artifact.isDirectAsset
+            ) { progress ->
                 _uiState.update { it.copy(busyMessage = progress) }
             }
             res.onSuccess { msg ->
@@ -1305,12 +1311,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun extractArtifactVideos(artifact: ArtifactItem) {
         val cfg = _uiState.value.githubConfig
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, busyMessage = "Mengunduh artifact ${artifact.name}...", errorMessage = null) }
+            val actionLabel = if (artifact.isDirectAsset) "Mengunduh ${artifact.name}..." else "Mengunduh artifact ${artifact.name}..."
+            _uiState.update { it.copy(isBusy = true, busyMessage = actionLabel, errorMessage = null) }
             val res = githubRepo.downloadAndExtractArtifact(
                 context = appContext,
                 config = cfg,
                 artifactId = artifact.id,
                 archiveDownloadUrl = artifact.archiveDownloadUrl,
+                isDirectAsset = artifact.isDirectAsset,
+                assetFileName = artifact.name,
                 onProgress = { msg -> _uiState.update { it.copy(busyMessage = msg) } }
             )
             res.onSuccess { entries ->
@@ -1320,7 +1329,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         busyMessage = "",
                         extractedEntriesByArtifactId = state.extractedEntriesByArtifactId + (artifact.id to entries),
                         statusMessage = if (entries.isEmpty()) {
-                            "Artifact kosong."
+                            "File hasil render kosong."
                         } else {
                             "${entries.size} file hasil render siap disimpan!"
                         }
@@ -1360,7 +1369,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     /**
      * 1-Tap Direct Download from GitHub Actions:
-     * Fetches artifacts -> 6-thread parallel Range download -> extracts MP4 -> saves straight to Movies/KinetiCode!
+     * Fetches GitHub Release MP4 assets (zero Artifact quota) or legacy ZIP artifacts
+     * -> 6-thread parallel Range download -> saves straight to Movies/KinetiCode!
      */
     fun quickDownloadRunVideos(run: WorkflowRunItem) {
         val cfg = _uiState.value.githubConfig
@@ -1372,7 +1382,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(
                     isBusy = true,
-                    busyMessage = "Mengambil artifact render #${run.runNumber}...",
+                    busyMessage = "Mengambil file render #${run.runNumber}...",
                     errorMessage = null
                 )
             }
@@ -1381,28 +1391,56 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(isBusy = false, busyMessage = "", errorMessage = err.message) }
                 return@launch
             }
+            val directVideoAssets = artifacts.filter { it.isDirectAsset && !it.expired && it.name.endsWith(".mp4", ignoreCase = true) }
             val validArt = artifacts.firstOrNull { !it.expired }
             if (validArt == null) {
                 _uiState.update {
                     it.copy(
                         isBusy = false,
                         busyMessage = "",
-                        errorMessage = "Artifact video belum tersedia atau sudah kedaluwarsa."
+                        errorMessage = "File hasil render belum tersedia atau sudah kedaluwarsa."
                     )
                 }
                 return@launch
             }
 
-            val extRes = githubRepo.downloadAndExtractArtifact(
-                context = appContext,
-                config = cfg,
-                artifactId = validArt.id,
-                archiveDownloadUrl = validArt.archiveDownloadUrl,
-                onProgress = { msg -> _uiState.update { it.copy(busyMessage = msg) } }
-            )
-            val entries = extRes.getOrElse { err ->
-                _uiState.update { it.copy(isBusy = false, busyMessage = "", errorMessage = err.message) }
-                return@launch
+            val entries = mutableListOf<ExtractedArtifactEntry>()
+            val extractedMapAdditions = mutableMapOf<Long, List<ExtractedArtifactEntry>>()
+
+            if (directVideoAssets.isNotEmpty()) {
+                for (asset in directVideoAssets) {
+                    val extRes = githubRepo.downloadAndExtractArtifact(
+                        context = appContext,
+                        config = cfg,
+                        artifactId = asset.id,
+                        archiveDownloadUrl = asset.archiveDownloadUrl,
+                        isDirectAsset = true,
+                        assetFileName = asset.name,
+                        onProgress = { msg -> _uiState.update { it.copy(busyMessage = "${asset.name}: $msg") } }
+                    )
+                    val downloaded = extRes.getOrElse { err ->
+                        _uiState.update { it.copy(isBusy = false, busyMessage = "", errorMessage = err.message) }
+                        return@launch
+                    }
+                    entries.addAll(downloaded)
+                    extractedMapAdditions[asset.id] = downloaded
+                }
+            } else {
+                val extRes = githubRepo.downloadAndExtractArtifact(
+                    context = appContext,
+                    config = cfg,
+                    artifactId = validArt.id,
+                    archiveDownloadUrl = validArt.archiveDownloadUrl,
+                    isDirectAsset = validArt.isDirectAsset,
+                    assetFileName = validArt.name,
+                    onProgress = { msg -> _uiState.update { it.copy(busyMessage = msg) } }
+                )
+                val downloaded = extRes.getOrElse { err ->
+                    _uiState.update { it.copy(isBusy = false, busyMessage = "", errorMessage = err.message) }
+                    return@launch
+                }
+                entries.addAll(downloaded)
+                extractedMapAdditions[validArt.id] = downloaded
             }
 
             val videos = entries.filter { it.isVideo }
@@ -1413,8 +1451,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         busyMessage = "",
                         selectedRunForArtifacts = run,
                         selectedRunArtifacts = artifacts,
-                        extractedEntriesByArtifactId = it.extractedEntriesByArtifactId + (validArt.id to entries),
-                        statusMessage = "Artifact diekstrak (${entries.size} file), pilih file untuk disimpan."
+                        extractedEntriesByArtifactId = it.extractedEntriesByArtifactId + extractedMapAdditions,
+                        statusMessage = "File diekstrak (${entries.size} file), pilih file untuk disimpan."
                     )
                 }
                 return@launch
@@ -1447,7 +1485,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         isBusy = false,
                         busyMessage = "",
-                        extractedEntriesByArtifactId = it.extractedEntriesByArtifactId + (validArt.id to entries),
+                        extractedEntriesByArtifactId = it.extractedEntriesByArtifactId + extractedMapAdditions,
                         lastSavedVideoUri = primaryUri?.toString(),
                         lastSavedVideoName = primaryName,
                         statusMessage = "$savedCount video MP4 berhasil diunduh ke Galeri (Movies/KinetiCode)!"
@@ -1462,7 +1500,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         busyMessage = "",
                         selectedRunForArtifacts = run,
                         selectedRunArtifacts = artifacts,
-                        extractedEntriesByArtifactId = it.extractedEntriesByArtifactId + (validArt.id to entries),
+                        extractedEntriesByArtifactId = it.extractedEntriesByArtifactId + extractedMapAdditions,
                         statusMessage = "Video selesai diunduh (6x Turbo)! Ketuk 'Simpan MP4' untuk memilih folder."
                     )
                 }

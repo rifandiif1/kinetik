@@ -27,6 +27,9 @@ jobs:
     name: Build KinetiCode APK
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    permissions:
+      contents: write
+      actions: write
 
     steps:
       - name: Checkout source code
@@ -116,18 +119,41 @@ jobs:
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk dist/KinetiCode-release.apk
 
-      - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: KinetiCode-APK-${{ github.event.inputs.build_type || 'debug' }}
-          path: dist/*.apk
-          retention-days: 30
-          if-no-files-found: error
+      - name: Publish APK to GitHub Releases (Zero Artifact Quota)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_TYPE: ${{ github.event.inputs.build_type || 'debug' }}
+        run: |
+          set -e
+          TAG="latest-apk"
+          TITLE="KinetiCode Android APK (Latest)"
+          NOTES=$(printf "Build otomatis dari commit \`%s\` · Run #%s (%s).\n\nUnduh file \`.apk\` di bagian **Assets** di bawah lalu install langsung di perangkat Android Anda. Menggunakan GitHub Releases (bebas kuota Artifact 500 MB)." "${GITHUB_SHA:0:7}" "${GITHUB_RUN_NUMBER}" "${BUILD_TYPE}")
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.apk --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
+          else
+            gh release create "$TAG" dist/*.apk --title "$TITLE" --notes "$NOTES" --latest
+          fi
+
+      - name: Cleanup Old Actions Artifacts (Free Storage Quota)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          IDS=$(gh api --paginate "repos/${{ github.repository }}/actions/artifacts" --jq '.artifacts[].id' 2>/dev/null || true)
+          for ID in $IDS; do
+            gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$ID" >/dev/null 2>&1 || true
+          done
 
       - name: Write Build Summary
         run: |
+          APK_FILE=$(basename "$(ls dist/*.apk | head -n 1)")
+          RELEASE_URL="https://github.com/${{ github.repository }}/releases/tag/latest-apk"
+          DIRECT_DL="https://github.com/${{ github.repository }}/releases/download/latest-apk/${APK_FILE}"
           echo "## KinetiCode Android APK Berhasil Dibangun" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
           ls -lh dist/*.apk >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "Unduh file APK dari bagian **Artifacts** di halaman workflow run ini, lalu install langsung di perangkat Android Anda." >> "$GITHUB_STEP_SUMMARY"
+          echo "APK dipublikasikan ke **GitHub Releases** (tanpa kuota Actions Artifact):" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Halaman Release: ${RELEASE_URL}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Download Langsung APK: ${DIRECT_DL}" >> "$GITHUB_STEP_SUMMARY"

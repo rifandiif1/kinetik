@@ -53,12 +53,14 @@ class GitHubRepository {
         .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(180, TimeUnit.SECONDS)
         .addInterceptor { chain ->
-            val req = chain.request().newBuilder()
-                .header("Accept", "application/vnd.github+json")
+            val original = chain.request()
+            val reqBuilder = original.newBuilder()
                 .header("X-GitHub-Api-Version", "2022-11-28")
                 .header("User-Agent", "KinetiCode-Android-Studio")
-                .build()
-            chain.proceed(req)
+            if (original.header("Accept") == null) {
+                reqBuilder.header("Accept", "application/vnd.github+json")
+            }
+            chain.proceed(reqBuilder.build())
         }
         .build()
 
@@ -249,25 +251,56 @@ class GitHubRepository {
     suspend fun fetchRunArtifacts(config: GitHubConfig, runId: Long): Result<List<ArtifactItem>> = withContext(Dispatchers.IO) {
         runCatching {
             require(config.isComplete) { "Konfigurasi GitHub belum lengkap." }
-            val resp = api.getRunArtifacts(
-                auth = authHeader(config.token),
-                owner = config.owner.trim(),
-                repo = config.repo.trim(),
-                runId = runId
-            )
-            if (!resp.isSuccessful) {
-                error("Gagal memuat artifact (HTTP ${resp.code()}).")
+            val auth = authHeader(config.token)
+            val owner = config.owner.trim()
+            val repo = config.repo.trim()
+            val combined = mutableListOf<ArtifactItem>()
+
+            // 1. Primary (Zero Artifact Quota): Check GitHub Release published for this run (`render-run-<runId>`)
+            val relResp = runCatching {
+                api.getReleaseByTag(auth, owner, repo, "render-run-$runId")
+            }.getOrNull()
+            if (relResp != null && relResp.isSuccessful) {
+                val assets = relResp.body()?.assets.orEmpty()
+                assets.sortedWith(
+                    compareByDescending<ReleaseAssetDto> { it.name.endsWith(".mp4", ignoreCase = true) }
+                        .thenByDescending { it.name.contains("TIKTOK", ignoreCase = true) }
+                ).forEach { asset ->
+                    combined.add(
+                        ArtifactItem(
+                            id = asset.id,
+                            name = asset.name,
+                            sizeInBytes = asset.size,
+                            archiveDownloadUrl = asset.apiUrl.ifBlank { asset.browserDownloadUrl },
+                            expired = false,
+                            createdAt = asset.createdAt,
+                            isDirectAsset = true
+                        )
+                    )
+                }
             }
-            resp.body()?.artifacts.orEmpty().map { dto ->
-                ArtifactItem(
-                    id = dto.id,
-                    name = dto.name,
-                    sizeInBytes = dto.sizeInBytes,
-                    archiveDownloadUrl = dto.archiveDownloadUrl,
-                    expired = dto.expired,
-                    createdAt = dto.createdAt
-                )
+
+            // 2. Fallback (Legacy runs): Also check classic GitHub Actions Artifacts
+            val artResp = runCatching {
+                api.getRunArtifacts(auth, owner, repo, runId)
+            }.getOrNull()
+            if (artResp != null && artResp.isSuccessful) {
+                artResp.body()?.artifacts.orEmpty().forEach { dto ->
+                    combined.add(
+                        ArtifactItem(
+                            id = dto.id,
+                            name = dto.name,
+                            sizeInBytes = dto.sizeInBytes,
+                            archiveDownloadUrl = dto.archiveDownloadUrl,
+                            expired = dto.expired,
+                            createdAt = dto.createdAt,
+                            isDirectAsset = false
+                        )
+                    )
+                }
             }
+
+            combined
         }
     }
 
@@ -276,28 +309,31 @@ class GitHubRepository {
         config: GitHubConfig,
         archiveDownloadUrl: String,
         targetUri: Uri,
+        isDirectAsset: Boolean = false,
         onProgress: (String) -> Unit
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val tempZip = File(context.cacheDir, "gh_dl_${System.currentTimeMillis()}.zip")
+            val ext = if (isDirectAsset) "bin" else "zip"
+            val tempFile = File(context.cacheDir, "gh_dl_${System.currentTimeMillis()}.$ext")
             try {
                 MultiConnectionTransfer.downloadFileParallel(
                     baseClient = okHttp,
                     url = archiveDownloadUrl,
                     authHeader = authHeader(config.token),
-                    destFile = tempZip,
-                    threadCount = DOWNLOAD_CONCURRENCY
+                    destFile = tempFile,
+                    threadCount = DOWNLOAD_CONCURRENCY,
+                    acceptHeader = if (isDirectAsset) "application/octet-stream" else null
                 ) { pct, speedMBs, mode ->
                     onProgress("Download ($mode) $pct% · ${MultiConnectionTransfer.formatSpeed(speedMBs)}")
                 }
-                onProgress("Menyimpan ZIP ke lokasi tujuan...")
+                onProgress("Menyimpan file ke lokasi tujuan...")
                 context.contentResolver.openOutputStream(targetUri)?.use { out ->
-                    tempZip.inputStream().use { it.copyTo(out, 64 * 1024) }
-                } ?: error("Gagal menulis file ZIP tujuan.")
+                    tempFile.inputStream().use { it.copyTo(out, 64 * 1024) }
+                } ?: error("Gagal menulis file tujuan.")
             } finally {
-                tempZip.delete()
+                tempFile.delete()
             }
-            "Artifact ZIP berhasil diunduh!"
+            if (isDirectAsset) "File hasil render berhasil diunduh!" else "Artifact ZIP berhasil diunduh!"
         }
     }
 
@@ -306,6 +342,8 @@ class GitHubRepository {
         config: GitHubConfig,
         artifactId: Long,
         archiveDownloadUrl: String,
+        isDirectAsset: Boolean = false,
+        assetFileName: String = "",
         onProgress: (String) -> Unit
     ): Result<List<ExtractedArtifactEntry>> = withContext(Dispatchers.IO) {
         runCatching {
@@ -314,6 +352,32 @@ class GitHubRepository {
                 mkdirs()
             }
             val canonicalDir = targetDir.canonicalPath
+
+            if (isDirectAsset) {
+                val safeName = File(assetFileName.ifBlank { "kineticode_$artifactId.mp4" }).name
+                    .ifBlank { "kineticode_$artifactId.mp4" }
+                val outFile = File(targetDir, safeName)
+                MultiConnectionTransfer.downloadFileParallel(
+                    baseClient = okHttp,
+                    url = archiveDownloadUrl,
+                    authHeader = authHeader(config.token),
+                    destFile = outFile,
+                    threadCount = DOWNLOAD_CONCURRENCY,
+                    acceptHeader = "application/octet-stream"
+                ) { pct, speedMBs, mode ->
+                    onProgress("Download ($mode) $pct% · ${MultiConnectionTransfer.formatSpeed(speedMBs)}")
+                }
+                val isMp4 = safeName.endsWith(".mp4", ignoreCase = true)
+                return@runCatching listOf(
+                    ExtractedArtifactEntry(
+                        fileName = safeName,
+                        sizeBytes = outFile.length(),
+                        cachePath = outFile.absolutePath,
+                        isVideo = isMp4
+                    )
+                )
+            }
+
             val tempZip = File(targetDir, "artifact.zip")
 
             MultiConnectionTransfer.downloadFileParallel(
