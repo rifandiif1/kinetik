@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
@@ -58,6 +59,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -143,6 +145,7 @@ fun StudioScreen(
     onClearRawLrc: () -> Unit,
     onPickLrcFile: () -> Unit,
     onApplyTapSyncedLrc: (String) -> Unit,
+    onAiAutoSyncWords: () -> Unit,
     onSearchLrclib: (String) -> Unit,
     onSelectLrclibTrack: (LrclibTrack) -> Unit,
     onNudgeSync: (Double) -> Unit,
@@ -775,6 +778,68 @@ fun StudioScreen(
                         Spacer(Modifier.width(5.dp))
                         Text("Tap-to-Sync", fontWeight = FontWeight.Bold, fontSize = 11.5.sp, maxLines = 1)
                     }
+                }
+
+                // AI Auto Word-by-Word Sync (Gemini Multimodal Forced Alignment)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(SyntaxViolet.copy(alpha = 0.10f))
+                        .border(1.dp, SyntaxViolet.copy(alpha = 0.42f), RoundedCornerShape(12.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Button(
+                        onClick = onAiAutoSyncWords,
+                        enabled = !state.isAiSyncing && state.media != null,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SyntaxViolet,
+                            contentColor = OledBlack,
+                            disabledContainerColor = SyntaxViolet.copy(alpha = 0.30f),
+                            disabledContentColor = TextMuted
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ai_auto_sync_words_button")
+                    ) {
+                        if (state.isAiSyncing) {
+                            CircularProgressIndicator(
+                                color = OledBlack,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = state.aiSyncProgressText.ifBlank { "AI menyinkronkan per-kata..." },
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else {
+                            Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "AI Sinkron Per-Kata Otomatis",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = when {
+                            state.media == null -> "Pilih lagu/video di Step 1 dulu agar AI bisa menyinkronkan setiap kata otomatis."
+                            state.rawLrcText.isBlank() -> "Kosongkan lirik = AI otomatis transkripsi & sinkron per-kata (<mm:ss.xx>) dari audio klip!"
+                            else -> "Otomatis ubah lirik polos atau LRC biasa menjadi Enhanced LRC per-kata tanpa ketuk manual."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        fontSize = 10.5.sp
+                    )
                 }
 
                 OutlinedTextField(

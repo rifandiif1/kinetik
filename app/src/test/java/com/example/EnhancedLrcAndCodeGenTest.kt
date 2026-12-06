@@ -244,4 +244,49 @@ class EnhancedLrcAndCodeGenTest {
         assertFalse("Stripped text must not contain <mm:ss> tags", stripped.contains("<02:"))
         assertTrue("Stripped text should keep lyrics", stripped.contains("'Cause with all these things we do"))
     }
+
+    @Test
+    fun formatsAiWordSyncJsonIntoMonotonicEnhancedLrc() {
+        val sampleJson = """
+            {
+              "lines": [
+                {
+                  "words": [
+                    {"word": "'Cause", "startSec": 0.44},
+                    {"word": "with", "startSec": 0.70},
+                    {"word": "all", "startSec": 0.96}
+                  ]
+                },
+                {
+                  "words": [
+                    {"word": "these", "startSec": 1.57},
+                    {"word": "things", "startSec": 1.93}
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val result = com.example.data.remote.GeminiLyricSyncRepository.formatSyncedJsonToEnhancedLrc(
+            jsonString = sampleJson,
+            trimStartSec = 135.0,
+            clipDurationSec = 10.0
+        )
+
+        assertEquals(2, result.lineCount)
+        assertEquals(5, result.wordCount)
+        assertTrue(result.enhancedLrc.contains("[02:15.44]'Cause <02:15.70>with <02:15.96>all"))
+        assertTrue(result.enhancedLrc.contains("[02:16.57]these <02:16.93>things"))
+
+        val parsed = LyricTimestampParser.parseAndAutoSync(
+            raw = result.enhancedLrc,
+            clipDurationSec = 10.0,
+            hasUploadedMedia = true,
+            userNudgeSec = 0.0,
+            trimStartSec = 135.0
+        )
+        assertTrue("AI output must parse cleanly as Enhanced LRC", parsed.isEnhancedLrc)
+        assertEquals(0.44, parsed.lines.first().words[0].startSec, 0.02)
+        assertEquals(0.70, parsed.lines.first().words[1].startSec, 0.02)
+    }
 }

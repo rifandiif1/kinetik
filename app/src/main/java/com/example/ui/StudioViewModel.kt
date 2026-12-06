@@ -7,6 +7,7 @@ import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.AppDatabase
@@ -24,6 +25,7 @@ import com.example.data.model.LyricLine
 import com.example.data.model.MediaFileInfo
 import com.example.data.model.RepoConnectionResult
 import com.example.data.model.WorkflowRunItem
+import com.example.data.remote.GeminiLyricSyncRepository
 import com.example.data.remote.GitHubRepository
 import com.example.data.remote.LrclibRepository
 import com.example.data.remote.LrclibTrack
@@ -34,8 +36,10 @@ import com.example.domain.LyricTimestampParser
 import com.example.domain.PreviewCodeLine
 import com.example.ui.components.LivePreviewRequest
 import com.example.ui.components.LocalRenderRequest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -94,7 +98,9 @@ data class StudioUiState(
     val lrclibResults: List<LrclibTrack> = emptyList(),
     val lrclibError: String? = null,
     val renderedVideos: List<RenderedVideoItem> = emptyList(),
-    val isLoadingRenderedVideos: Boolean = false
+    val isLoadingRenderedVideos: Boolean = false,
+    val isAiSyncing: Boolean = false,
+    val aiSyncProgressText: String = ""
 ) {
     val mediaTotalDurationSec: Double
         get() = media?.durationSec?.takeIf { it > 1.0 } ?: durationSec
@@ -126,6 +132,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val settingsStore = GitHubSettingsStore(appContext)
     private val githubRepo = GitHubRepository()
     private val lrclibRepo = LrclibRepository()
+    private val geminiSyncRepo = GeminiLyricSyncRepository()
+    private var aiSyncJob: Job? = null
 
     private val _uiState = MutableStateFlow(StudioUiState())
     val uiState: StateFlow<StudioUiState> = _uiState.asStateFlow()
@@ -516,6 +524,84 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             synced.copy(
                 statusMessage = "Tap-to-Sync selesai! ${synced.lyrics.size} baris diterapkan."
             )
+        }
+    }
+
+    /**
+     * AI Auto Word-by-Word Sync via Firebase AI Logic (Gemini multimodal audio forced alignment).
+     * Works with plain lyrics, line-only LRC, or even empty lyrics (auto-transcribes & aligns!).
+     */
+    fun autoSyncLyricsWithAi() {
+        val snapshot = _uiState.value
+        val media = snapshot.media
+        if (media == null) {
+            _uiState.update {
+                it.copy(errorMessage = "Upload audio/video di Step 1 terlebih dahulu agar AI bisa mendengar lagunya.")
+            }
+            return
+        }
+        if (snapshot.isAiSyncing) return
+
+        stopAudioPlayback()
+        aiSyncJob?.cancel()
+        aiSyncJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isAiSyncing = true,
+                    aiSyncProgressText = "Menyiapkan audio klip untuk AI Gemini...",
+                    errorMessage = null,
+                    statusMessage = null
+                )
+            }
+            try {
+                val result = geminiSyncRepo.syncLyricsWordByWord(
+                    context = appContext,
+                    mediaUri = Uri.parse(media.uriString),
+                    trimStartSec = snapshot.startSec,
+                    clipDurationSec = snapshot.durationSec.coerceAtLeast(3.0),
+                    existingLyricsText = snapshot.rawLrcText,
+                    songTitle = snapshot.songTitle,
+                    artistName = snapshot.artistName,
+                    onProgress = { msg ->
+                        _uiState.update { it.copy(aiSyncProgressText = msg) }
+                    }
+                )
+                _uiState.update { state ->
+                    val synced = applyAutoSyncState(
+                        state = state.copy(
+                            isAiSyncing = false,
+                            aiSyncProgressText = "",
+                            errorMessage = null
+                        ),
+                        rawText = result.enhancedLrc,
+                        userNudgeSec = 0.0
+                    )
+                    synced.copy(
+                        statusMessage = "AI Sinkron Per-Kata berhasil! ${result.lineCount} baris · ${result.wordCount} kata disinkronkan otomatis."
+                    )
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e("StudioViewModel", "AI word-by-word sync timed out", e)
+                _uiState.update {
+                    it.copy(
+                        isAiSyncing = false,
+                        aiSyncProgressText = "",
+                        errorMessage = "Waktu sinkronisasi AI habis. Coba potong klip lebih pendek di Trimmer atau coba lagi."
+                    )
+                }
+            } catch (e: CancellationException) {
+                _uiState.update { it.copy(isAiSyncing = false, aiSyncProgressText = "") }
+                throw e
+            } catch (e: Exception) {
+                Log.e("StudioViewModel", "AI word-by-word sync failed", e)
+                _uiState.update {
+                    it.copy(
+                        isAiSyncing = false,
+                        aiSyncProgressText = "",
+                        errorMessage = e.localizedMessage ?: "Gagal menjalankan AI Sinkron Per-Kata."
+                    )
+                }
+            }
         }
     }
 

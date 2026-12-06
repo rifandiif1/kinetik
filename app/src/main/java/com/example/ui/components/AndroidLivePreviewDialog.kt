@@ -3,7 +3,10 @@ package com.example.ui.components
 import android.annotation.SuppressLint
 import android.media.MediaPlayer
 import android.net.Uri
-import android.view.View
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -156,16 +159,22 @@ fun AndroidLivePreviewDialog(
         buildFastPreviewEnvelopes(safeDuration)
     }
 
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+
     val jsBridge = remember {
         object {
             @JavascriptInterface
             fun onPreviewReady() {
-                engineReady = true
+                mainHandler.post {
+                    engineReady = true
+                }
             }
 
             @JavascriptInterface
             fun onPreviewError(msg: String) {
-                engineError = msg.ifBlank { "Gagal memuat preview 3D WebGL2." }
+                mainHandler.post {
+                    engineError = msg.ifBlank { "Gagal memuat preview 3D WebGL2." }
+                }
             }
         }
     }
@@ -223,7 +232,7 @@ fun AndroidLivePreviewDialog(
         val clamped = targetSec.coerceIn(0.0, safeDuration)
         currentTimeSec = clamped
         webViewRef?.evaluateJavascript(
-            String.format(Locale.US, "window.__previewSeek(%.4f, true)", clamped),
+            String.format(Locale.US, "window.__previewSeek && window.__previewSeek(%.4f, true)", clamped),
             null
         )
         if (syncMediaPlayer) {
@@ -232,7 +241,7 @@ fun AndroidLivePreviewDialog(
         }
     }
 
-    // Drive WebGL2 animation loop smoothly at native display refresh rate
+    // Drive native requestAnimationFrame WebGL2 playback loop synced to MediaPlayer
     LaunchedEffect(engineReady, isPlaying, isScrubbing) {
         val wv = webViewRef ?: return@LaunchedEffect
         if (!engineReady) return@LaunchedEffect
@@ -246,10 +255,14 @@ fun AndroidLivePreviewDialog(
                 }
                 runCatching { if (!mp.isPlaying) mp.start() }
             }
+            wv.evaluateJavascript(
+                String.format(Locale.US, "window.__previewSetPlaying && window.__previewSetPlaying(true, %.4f)", currentTimeSec),
+                null
+            )
             var lastWallNs = System.nanoTime()
             while (isActive && isPlaying && !isScrubbing) {
                 val nowNs = System.nanoTime()
-                val dt = ((nowNs - lastWallNs) / 1_000_000_000.0).coerceIn(0.0, 0.1)
+                val dt = ((nowNs - lastWallNs) / 1_000_000_000.0).coerceIn(0.0, 0.12)
                 lastWallNs = nowNs
 
                 val nextT = if (mp != null && mp.isPlaying) {
@@ -261,20 +274,21 @@ fun AndroidLivePreviewDialog(
                 if (nextT >= safeDuration - 0.03) {
                     currentTimeSec = 0.0
                     runCatching { mp?.seekTo((request.startSec * 1000.0).toInt()) }
-                    wv.evaluateJavascript("window.__previewSeek(0.0, true)", null)
+                    wv.evaluateJavascript("window.__previewSeek && window.__previewSeek(0.0, true)", null)
+                    wv.evaluateJavascript("window.__previewSetPlaying && window.__previewSetPlaying(true, 0.0)", null)
                 } else {
                     currentTimeSec = nextT
                     wv.evaluateJavascript(
-                        String.format(Locale.US, "window.__previewSeek(%.4f, false)", nextT),
+                        String.format(Locale.US, "window.__previewSyncClock && window.__previewSyncClock(%.4f)", nextT),
                         null
                     )
                 }
-                delay(16L)
+                delay(50L)
             }
         } else {
             runCatching { if (mp != null && mp.isPlaying) mp.pause() }
             wv.evaluateJavascript(
-                String.format(Locale.US, "window.__previewSeek(%.4f, false)", currentTimeSec),
+                String.format(Locale.US, "window.__previewSetPlaying && window.__previewSetPlaying(false, %.4f)", currentTimeSec),
                 null
             )
         }
@@ -287,15 +301,31 @@ fun AndroidLivePreviewDialog(
                 modifier = mod,
                 factory = { ctx ->
                     WebView(ctx).apply {
-                        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        // Keep default LAYER_TYPE_NONE so Chromium presents WebGL2 directly without a black offscreen copy
                         setBackgroundColor(android.graphics.Color.BLACK)
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.allowFileAccess = false
                         settings.mediaPlaybackRequiresUserGesture = false
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
                         addJavascriptInterface(jsBridge, "AndroidPreviewBridge")
                         webChromeClient = object : WebChromeClient() {
-                            override fun onConsoleMessage(msg: ConsoleMessage?): Boolean = true
+                            override fun onConsoleMessage(msg: ConsoleMessage?): Boolean {
+                                if (msg != null) {
+                                    Log.d("KinetiCodePreview", "[${msg.messageLevel()}] ${msg.message()} (${msg.lineNumber()})")
+                                    if (msg.messageLevel() == ConsoleMessage.MessageLevel.ERROR && !engineReady) {
+                                        mainHandler.post {
+                                            engineError = msg.message()
+                                        }
+                                    }
+                                }
+                                return true
+                            }
                         }
                         webViewClient = object : WebViewClient() {
                             override fun shouldInterceptRequest(
@@ -305,7 +335,10 @@ fun AndroidLivePreviewDialog(
                                 val url = req?.url ?: return null
                                 if (url.host != "preview.kineticode.local") return null
                                 val path = url.path.orEmpty()
-                                val headers = mapOf("Access-Control-Allow-Origin" to "*")
+                                val headers = mapOf(
+                                    "Access-Control-Allow-Origin" to "*",
+                                    "Cache-Control" to "no-store"
+                                )
                                 return when (path) {
                                     "", "/", "/index.html" -> WebResourceResponse(
                                         "text/html",
@@ -314,11 +347,11 @@ fun AndroidLivePreviewDialog(
                                         "OK",
                                         headers,
                                         ByteArrayInputStream(
-                                            buildLivePreviewHtml(540, 960).toByteArray(Charsets.UTF_8)
+                                            buildLivePreviewHtml(540, 960, safeDuration).toByteArray(Charsets.UTF_8)
                                         )
                                     )
                                     "/engine.js" -> WebResourceResponse(
-                                        "text/javascript",
+                                        "application/javascript",
                                         "utf-8",
                                         200,
                                         "OK",
@@ -326,7 +359,7 @@ fun AndroidLivePreviewDialog(
                                         ctx.assets.open("skill_kit/engine.js")
                                     )
                                     "/choreography.js" -> WebResourceResponse(
-                                        "text/javascript",
+                                        "application/javascript",
                                         "utf-8",
                                         200,
                                         "OK",
@@ -354,6 +387,7 @@ fun AndroidLivePreviewDialog(
                             }
                         }
                         webViewRef = this
+                        onResume()
                         loadUrl("https://preview.kineticode.local/index.html")
                     }
                 }
@@ -387,15 +421,6 @@ fun AndroidLivePreviewDialog(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(Unit) {
-                                detectTapGestures(
-                                    onPress = {
-                                        isHoldingCleanView = true
-                                        tryAwaitRelease()
-                                        isHoldingCleanView = false
-                                    }
-                                )
-                            }
                             .testTag("fullscreen_immersive_stage"),
                         contentAlignment = Alignment.Center
                     ) {
@@ -403,6 +428,19 @@ fun AndroidLivePreviewDialog(
                             Modifier
                                 .fillMaxSize()
                                 .aspectRatio(9f / 16f, matchHeightConstraintsFirst = true)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(Unit) {
+                                    detectTapGestures(
+                                        onPress = {
+                                            isHoldingCleanView = true
+                                            tryAwaitRelease()
+                                            isHoldingCleanView = false
+                                        }
+                                    )
+                                }
                         )
                     }
 
@@ -583,30 +621,33 @@ fun AndroidLivePreviewDialog(
                         }
                     }
 
-                    // 9:16 Live WebGL2 Viewport (press & hold for clean borderless view)
+                    // 9:16 Live WebGL2 Viewport (press & hold on overlay for clean borderless view)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(0.72f)
                             .aspectRatio(9f / 16f)
-                            .clip(RoundedCornerShape(16.dp))
                             .background(OledBlack)
                             .border(
                                 width = if (isHoldingCleanView) 0.dp else 1.dp,
-                                color = if (isHoldingCleanView) Color.Transparent else BorderHairline,
-                                shape = RoundedCornerShape(16.dp)
-                            )
-                            .pointerInput(Unit) {
-                                detectTapGestures(
-                                    onPress = {
-                                        isHoldingCleanView = true
-                                        tryAwaitRelease()
-                                        isHoldingCleanView = false
-                                    }
-                                )
-                            },
+                                color = if (isHoldingCleanView) Color.Transparent else BorderHairline
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         webViewContent(Modifier.fillMaxSize())
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(Unit) {
+                                    detectTapGestures(
+                                        onPress = {
+                                            isHoldingCleanView = true
+                                            tryAwaitRelease()
+                                            isHoldingCleanView = false
+                                        }
+                                    )
+                                }
+                        )
 
                         if (!engineReady && engineError == null) {
                             Column(
@@ -1005,15 +1046,16 @@ private fun buildFastPreviewEnvelopes(durationSec: Double): String {
     return """{"bpm":112.0,"beatPhase":0.02,"kick_120hz":[$kickSb],"vocal_120hz":[$vocalSb]}"""
 }
 
-private fun buildLivePreviewHtml(width: Int, height: Int): String = """
+private fun buildLivePreviewHtml(width: Int, height: Int, durationSec: Double): String = """
 <!DOCTYPE html>
 <html>
 <head>
   <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     html, body { width: 100%; height: 100%; background: #000000; overflow: hidden; }
-    #stage { width: 100vw; height: 100vh; display: block; object-fit: contain; background: #000000; }
+    #stage { width: 100%; height: 100%; display: block; object-fit: contain; background: #000000; }
   </style>
 </head>
 <body>
@@ -1022,36 +1064,98 @@ private fun buildLivePreviewHtml(width: Int, height: Int): String = """
     import { createTypographyEngine } from './engine.js';
 
     const canvas = document.getElementById('stage');
+    const maxDur = ${String.format(Locale.US, "%.3f", durationSec)};
     let engine = null;
-    let lastT = -1;
+    let isPlaying = true;
+    let curT = 0.0;
+    let lastRenderedT = -1.0;
+    let lastRafMs = 0;
+    let needsDraw = true;
+    let needsReset = false;
 
-    window.addEventListener('error', (ev) => {
+    const reportError = (msg) => {
       if (window.AndroidPreviewBridge) {
-        window.AndroidPreviewBridge.onPreviewError(ev.message || 'JS Error');
+        window.AndroidPreviewBridge.onPreviewError(String(msg || 'WebGL2 Preview Error'));
       }
+    };
+
+    window.addEventListener('error', (ev) => reportError(ev.message || 'JS Error'));
+    window.addEventListener('unhandledrejection', (ev) => reportError(ev.reason?.message || ev.reason || 'Promise Error'));
+    canvas.addEventListener('webglcontextlost', (ev) => {
+      ev.preventDefault();
+      reportError('WebGL2 context terputus di GPU perangkat.');
     });
 
+    function tick(nowMs) {
+      requestAnimationFrame(tick);
+      if (!engine) return;
+      if (lastRafMs === 0) lastRafMs = nowMs;
+      const dt = Math.min(0.1, Math.max(0.0, (nowMs - lastRafMs) / 1000.0));
+      lastRafMs = nowMs;
+
+      if (isPlaying) {
+        curT += dt;
+        if (curT >= maxDur - 0.02) {
+          curT = 0.0;
+          needsReset = true;
+        }
+        needsDraw = true;
+      }
+
+      if (needsDraw) {
+        if (needsReset || curT < lastRenderedT - 0.05) {
+          engine.resetState();
+          needsReset = false;
+        }
+        // Avoid pitch-black fadeIn frame when paused right at 0.00s
+        const drawT = (!isPlaying && curT < 0.02) ? Math.min(0.40, maxDur * 0.15) : curT;
+        lastRenderedT = drawT;
+        engine.renderAtTime(drawT);
+        needsDraw = false;
+      }
+    }
+
     try {
-      engine = await createTypographyEngine(canvas);
       canvas.width = $width;
       canvas.height = $height;
+      engine = await createTypographyEngine(canvas);
       engine.resetState();
-      engine.renderAtTime(0);
+      // Render initial visible frame immediately inside rAF
+      engine.renderAtTime(Math.min(0.35, maxDur * 0.12));
 
       window.__previewSeek = (timeSec, forceReset) => {
-        if (!engine) return;
-        if (forceReset || timeSec < lastT - 0.05) {
-          engine.resetState();
-        }
-        lastT = timeSec;
-        engine.renderAtTime(timeSec);
+        curT = Math.max(0.0, Math.min(maxDur, Number(timeSec) || 0.0));
+        if (forceReset) needsReset = true;
+        needsDraw = true;
       };
 
-      window.AndroidPreviewBridge.onPreviewReady();
-    } catch (err) {
+      window.__previewSetPlaying = (playing, timeSec) => {
+        isPlaying = !!playing;
+        if (typeof timeSec === 'number' && Number.isFinite(timeSec)) {
+          if (Math.abs(timeSec - curT) > 0.14 || !isPlaying) {
+            if (timeSec < curT - 0.05) needsReset = true;
+            curT = Math.max(0.0, Math.min(maxDur, timeSec));
+          }
+        }
+        lastRafMs = performance.now();
+        needsDraw = true;
+      };
+
+      window.__previewSyncClock = (timeSec) => {
+        const target = Math.max(0.0, Math.min(maxDur, Number(timeSec) || 0.0));
+        if (Math.abs(target - curT) > 0.12) {
+          if (target < curT - 0.05) needsReset = true;
+          curT = target;
+          needsDraw = true;
+        }
+      };
+
+      requestAnimationFrame(tick);
       if (window.AndroidPreviewBridge) {
-        window.AndroidPreviewBridge.onPreviewError(String(err?.message || err));
+        window.AndroidPreviewBridge.onPreviewReady();
       }
+    } catch (err) {
+      reportError(err?.message || err);
     }
   </script>
 </body>

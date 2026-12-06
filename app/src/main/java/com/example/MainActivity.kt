@@ -78,6 +78,7 @@ import com.example.ui.theme.SurfaceObsidian
 import com.example.ui.theme.SyntaxBlue
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
+import com.example.util.configureAppCheck
 
 const val ROUTE_STUDIO = "studio"
 const val ROUTE_RENDERS = "renders"
@@ -93,6 +94,7 @@ private data class NavDestination(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
@@ -304,6 +306,7 @@ private fun KinetiCodeApp(
                                     lrcPickerLauncher.launch(arrayOf("text/*", "application/octet-stream"))
                                 },
                                 onApplyTapSyncedLrc = vm::applyTapSyncedLrc,
+                                onAiAutoSyncWords = vm::autoSyncLyricsWithAi,
                                 onSearchLrclib = vm::searchLrclibLyrics,
                                 onSelectLrclibTrack = vm::selectLrclibTrack,
                                 onNudgeSync = vm::nudgeSyncOffset,
