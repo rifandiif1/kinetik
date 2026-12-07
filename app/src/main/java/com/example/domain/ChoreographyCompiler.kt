@@ -442,7 +442,7 @@ object ChoreographyCompiler {
         // Line 01: Realistic file header comment (`// @kineticode · <fileName>`)
         val commentPrefix = if (skin == LanguageSkin.PYTHON) "# " else "// "
         val introCommentEnd = headerEnd * 0.42
-        val introCommentText = "${commentPrefix}@kineticode · $fileName"
+        val introCommentText = "${commentPrefix}@kineticode · ${input.fileName.trim().ifBlank { "track.${skin.extension}" }}"
         specs.add(
             CodeLineSpec(
                 num = "01",
