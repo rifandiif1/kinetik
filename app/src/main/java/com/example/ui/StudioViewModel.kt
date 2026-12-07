@@ -1725,8 +1725,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         state.copy(
                             appUpdate = state.appUpdate.copy(
                                 isChecking = false,
+                                showDialog = if (manual) true else state.appUpdate.showDialog,
                                 errorMessage = if (manual) (err.message ?: "Gagal memeriksa update.") else null,
-                                statusText = if (manual) "Gagal memeriksa update" else state.appUpdate.statusText
+                                statusText = if (manual) (err.message ?: "Gagal memeriksa update") else state.appUpdate.statusText
                             ),
                             errorMessage = if (manual) (err.message ?: "Gagal memeriksa update.") else state.errorMessage
                         )

@@ -583,7 +583,18 @@ class GitHubRepository {
 
             val relResp = api.getReleaseByTag(auth, owner, repo, UPDATE_RELEASE_TAG)
             if (!relResp.isSuccessful) {
-                error("Gagal memeriksa update dari $owner/$repo (HTTP ${relResp.code()}).")
+                val code = relResp.code()
+                val msg = when {
+                    code == 404 && auth == null ->
+                        "Repo $owner/$repo bersifat private atau release '$UPDATE_RELEASE_TAG' belum tersedia. Tempel GitHub PAT (scope repo) di tab GitHub lalu coba lagi."
+                    code == 404 ->
+                        "Release '$UPDATE_RELEASE_TAG' tidak ditemukan di $owner/$repo (HTTP 404). Pastikan build APK di GitHub Actions sudah selesai."
+                    code == 401 || code == 403 ->
+                        "GitHub PAT tidak valid atau tidak punya izin baca release di $owner/$repo (HTTP $code)."
+                    else ->
+                        "Gagal memeriksa update dari $owner/$repo (HTTP $code)."
+                }
+                error(msg)
             }
             val release = relResp.body() ?: error("Data release GitHub kosong.")
             val assets = release.assets

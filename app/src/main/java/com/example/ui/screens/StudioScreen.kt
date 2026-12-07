@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Pause
@@ -165,6 +167,7 @@ fun StudioScreen(
     var showGuideDialog by remember { mutableStateOf(false) }
     var showTapToSyncDialog by remember { mutableStateOf(false) }
     var showLrclibSearchDialog by remember { mutableStateOf(false) }
+    var showFullscreenLrcDialog by remember { mutableStateOf(false) }
     var editingLyricLineId by remember { mutableStateOf<String?>(null) }
     var editingLineInitialCode by remember { mutableStateOf("") }
     var editingLineNumberLabel by remember { mutableStateOf("") }
@@ -723,6 +726,17 @@ fun StudioScreen(
                     }
 
                     Spacer(Modifier.weight(1f))
+
+                    IconButton(
+                        onClick = { showFullscreenLrcDialog = true },
+                        modifier = Modifier.testTag("fullscreen_lrc_button")
+                    ) {
+                        Icon(
+                            Icons.Filled.Fullscreen,
+                            contentDescription = "Edit LRC Fullscreen",
+                            tint = SyntaxBlue
+                        )
+                    }
 
                     if (state.rawLrcText.isNotBlank()) {
                         IconButton(
@@ -1532,6 +1546,17 @@ fun StudioScreen(
                 onUpdateWatermarkText(newWm)
                 showEditWatermarkDialog = false
             }
+        )
+    }
+
+    if (showFullscreenLrcDialog) {
+        FullscreenLrcEditorDialog(
+            initialText = state.rawLrcText,
+            onSave = { updated ->
+                onRawLrcChanged(updated)
+                showFullscreenLrcDialog = false
+            },
+            onDismiss = { showFullscreenLrcDialog = false }
         )
     }
 
@@ -2365,6 +2390,121 @@ private fun EditCodeAndNotifDialog(
             }
         }
     )
+}
+
+@Composable
+private fun FullscreenLrcEditorDialog(
+    initialText: String,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var draftText by remember(initialText) { mutableStateOf(initialText) }
+    val clipboard = LocalClipboardManager.current
+    val lineCount = remember(draftText) {
+        draftText.lines().count { it.isNotBlank() }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(OledBlack)
+                .imePadding()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text(
+                        text = "EDITOR LRC FULLSCREEN",
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SyntaxBlue,
+                        letterSpacing = 1.1.sp
+                    )
+                    Text(
+                        text = "$lineCount baris lirik",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val clip = clipboard.getText()?.text
+                            if (!clip.isNullOrBlank()) {
+                                draftText = clip
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Filled.ContentPaste, contentDescription = null, tint = SyntaxViolet, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Tempel", color = SyntaxViolet, fontSize = 11.5.sp)
+                    }
+                    Button(
+                        onClick = { onSave(draftText) },
+                        colors = ButtonDefaults.buttonColors(containerColor = SyntaxEmerald, contentColor = OledBlack),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.testTag("save_fullscreen_lrc_button")
+                    ) {
+                        Text("Simpan", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Filled.Close, contentDescription = "Tutup", tint = TextSecondary)
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = draftText,
+                onValueChange = { draftText = it },
+                placeholder = {
+                    Text(
+                        text = "[02:15.44]'Cause <02:15.70>with <02:15.96>all <02:16.57>these <02:16.93>things\n[02:18.58]It <02:18.83>don't <02:19.11>matter <02:19.79>when...",
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 13.sp,
+                        color = TextMuted
+                    )
+                },
+                textStyle = TextStyle(
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                    color = TextPrimary
+                ),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = SyntaxBlue,
+                    unfocusedBorderColor = BorderHairline,
+                    focusedContainerColor = SurfaceCard,
+                    unfocusedContainerColor = SurfaceCard,
+                    cursorColor = SyntaxBlue
+                ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .testTag("fullscreen_lrc_input")
+            )
+        }
+    }
 }
 
 @Composable
