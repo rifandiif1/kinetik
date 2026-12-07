@@ -228,6 +228,10 @@ fun AndroidLivePreviewDialog(
         runCatching { mediaPlayerRef?.setVolume(vol, vol) }
     }
 
+    val timelineMarkers = remember(request.choreographyJs, safeDuration) {
+        parseTimelineMarkers(request.choreographyJs, safeDuration)
+    }
+
     fun seekPreviewExact(targetSec: Double, syncMediaPlayer: Boolean) {
         val clamped = targetSec.coerceIn(0.0, safeDuration)
         currentTimeSec = clamped
@@ -516,6 +520,15 @@ fun AndroidLivePreviewDialog(
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        InteractiveTimelineMarkerBar(
+                            currentSec = currentTimeSec,
+                            durationSec = safeDuration,
+                            markers = timelineMarkers,
+                            onSeekTo = { sec ->
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                seekPreviewExact(sec, syncMediaPlayer = true)
+                            }
+                        )
                         FineScrubbingRuler(
                             currentSec = currentTimeSec,
                             durationSec = safeDuration,
@@ -705,6 +718,15 @@ fun AndroidLivePreviewDialog(
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        InteractiveTimelineMarkerBar(
+                            currentSec = currentTimeSec,
+                            durationSec = safeDuration,
+                            markers = timelineMarkers,
+                            onSeekTo = { sec ->
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                seekPreviewExact(sec, syncMediaPlayer = true)
+                            }
+                        )
                         FineScrubbingRuler(
                             currentSec = currentTimeSec,
                             durationSec = safeDuration,
@@ -749,6 +771,116 @@ fun AndroidLivePreviewDialog(
  * Horizontal draggable millimeter ruler with 0.05s precision ticks, haptic tick feedback,
  * glowing center playhead needle, and +/-0.05s micro-step buttons.
  */
+private data class TimelineMarker(
+    val timeSec: Double,
+    val color: Color,
+    val label: String
+)
+
+private fun parseTimelineMarkers(choreoJs: String, durationSec: Double): List<TimelineMarker> {
+    val markers = mutableListOf<TimelineMarker>()
+    // Lyric/code lines (startT)
+    Regex("""startT:\s*([0-9.]+)""").findAll(choreoJs).forEach { m ->
+        val t = m.groupValues[1].toDoubleOrNull() ?: return@forEach
+        if (t in 0.1..durationSec) {
+            markers.add(TimelineMarker(t, Color(0xFF61AFEF), "Lirik"))
+        }
+    }
+    // Impacts / Hero
+    Regex("""IMPACT_TIMES\s*=\s*\[(.*?)\]""", RegexOption.DOT_MATCHES_ALL)
+        .find(choreoJs)?.groupValues?.getOrNull(1)?.let { block ->
+            Regex("""t:\s*([0-9.]+)""").findAll(block).forEach { m ->
+                val t = m.groupValues[1].toDoubleOrNull() ?: return@forEach
+                markers.add(TimelineMarker(t, Color(0xFFE5C07B), "Beat"))
+            }
+        }
+    // Glitch windows
+    Regex("""ERROR_GLITCH_WINDOWS\s*=\s*\[(.*?)\]""", RegexOption.DOT_MATCHES_ALL)
+        .find(choreoJs)?.groupValues?.getOrNull(1)?.let { block ->
+            Regex("""t0:\s*([0-9.]+)""").findAll(block).forEach { m ->
+                val t = m.groupValues[1].toDoubleOrNull() ?: return@forEach
+                markers.add(TimelineMarker(t, Color(0xFFFF5370), "Glitch"))
+            }
+        }
+    // Outro start
+    Regex("""OUTRO_TERMINAL\s*=\s*\{[^}]*startT:\s*([0-9.]+)""", RegexOption.DOT_MATCHES_ALL)
+        .find(choreoJs)?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.let { t ->
+            markers.add(TimelineMarker(t, Color(0xFF98C379), "Outro"))
+        }
+    return markers
+}
+
+@Composable
+private fun InteractiveTimelineMarkerBar(
+    currentSec: Double,
+    durationSec: Double,
+    markers: List<TimelineMarker>,
+    onSeekTo: (Double) -> Unit
+) {
+    val dur = durationSec.coerceAtLeast(1.0)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "TIMELINE 3D",
+                fontFamily = JetBrainsMonoFamily,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = TextMuted
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("● Lirik", fontSize = 9.sp, color = Color(0xFF61AFEF))
+                Text("● Beat", fontSize = 9.sp, color = Color(0xFFE5C07B))
+                Text("● Glitch", fontSize = 9.sp, color = Color(0xFFFF5370))
+                Text("● Outro", fontSize = 9.sp, color = Color(0xFF98C379))
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(22.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(OledBlack)
+                .border(1.dp, BorderHairline, RoundedCornerShape(8.dp))
+                .pointerInput(dur) {
+                    detectTapGestures { offset ->
+                        val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        onSeekTo(frac * dur)
+                    }
+                }
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                val progX = ((currentSec / dur).toFloat().coerceIn(0f, 1f)) * w
+                drawRect(
+                    color = SyntaxBlue.copy(alpha = 0.22f),
+                    topLeft = Offset.Zero,
+                    size = androidx.compose.ui.geometry.Size(progX, h)
+                )
+                markers.forEach { mk ->
+                    val x = ((mk.timeSec / dur).toFloat().coerceIn(0f, 1f)) * w
+                    drawLine(
+                        color = mk.color,
+                        start = Offset(x, 3f),
+                        end = Offset(x, h - 3f),
+                        strokeWidth = 3f
+                    )
+                }
+                drawLine(
+                    color = Color.White,
+                    start = Offset(progX, 0f),
+                    end = Offset(progX, h),
+                    strokeWidth = 3.5f
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun FineScrubbingRuler(
     currentSec: Double,

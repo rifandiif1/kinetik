@@ -18,8 +18,11 @@ import com.example.data.local.RenderedVideoItem
 import com.example.data.model.AppUpdateUiState
 import com.example.data.model.ArtifactItem
 import com.example.data.model.CameraPreset
+import com.example.data.model.DeviceBenchmarkResult
+import com.example.data.model.ExportSummaryInfo
 import com.example.data.model.ExtractedArtifactEntry
 import com.example.data.model.GitHubConfig
+import com.example.data.model.IdeTheme
 import com.example.data.model.LanguageSkin
 import com.example.data.model.LookConfig
 import com.example.data.model.LyricLine
@@ -38,6 +41,7 @@ import com.example.domain.PreviewCodeLine
 import com.example.ui.components.LivePreviewRequest
 import com.example.ui.components.LocalRenderRequest
 import com.example.util.AppUpdateInstaller
+import com.example.util.DeviceBenchmarkHelper
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -104,7 +108,13 @@ data class StudioUiState(
     val isLoadingRenderedVideos: Boolean = false,
     val isAiSyncing: Boolean = false,
     val aiSyncProgressText: String = "",
-    val appUpdate: AppUpdateUiState = AppUpdateUiState()
+    val appUpdate: AppUpdateUiState = AppUpdateUiState(),
+    val detectedBpm: Int = 112,
+    val detectedTempoLabel: String = "",
+    val translationText: String = "",
+    val benchmarkResult: DeviceBenchmarkResult? = null,
+    val isRunningBenchmark: Boolean = false,
+    val exportSummary: ExportSummaryInfo? = null
 ) {
     val mediaTotalDurationSec: Double
         get() = media?.durationSec?.takeIf { it > 1.0 } ?: durationSec
@@ -123,7 +133,9 @@ data class StudioUiState(
                 durationSec = durationSec,
                 lyrics = lyrics,
                 lookConfig = lookConfig,
-                watermarkText = watermarkText
+                watermarkText = watermarkText,
+                translationText = translationText,
+                detectedBpm = detectedBpm
             )
         )
 }
@@ -353,7 +365,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 durationSec = durationSec,
                 barCount = 96
             )
-            _uiState.update { it.copy(waveformPeaks = peaks, isLoadingWaveform = false) }
+            val (bpm, tempoLabel) = estimateBpmFromPeaks(peaks, _uiState.value.mediaTotalDurationSec)
+            _uiState.update {
+                it.copy(
+                    waveformPeaks = peaks,
+                    isLoadingWaveform = false,
+                    detectedBpm = bpm,
+                    detectedTempoLabel = tempoLabel
+                )
+            }
         }
     }
 
@@ -691,6 +711,69 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(lookConfig = it.lookConfig.copy(outroMessage = message)) }
     }
 
+    fun updateIdeTheme(theme: IdeTheme) {
+        _uiState.update { it.copy(lookConfig = it.lookConfig.copy(ideTheme = theme)) }
+    }
+
+    fun updateBassShake(enabled: Boolean, intensity: Float = _uiState.value.lookConfig.bassShakeIntensity) {
+        _uiState.update {
+            it.copy(
+                lookConfig = it.lookConfig.copy(
+                    bassShakeEnabled = enabled,
+                    bassShakeIntensity = intensity.coerceIn(0.3f, 2.0f)
+                )
+            )
+        }
+    }
+
+    fun updateDualLangEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(lookConfig = it.lookConfig.copy(dualLangEnabled = enabled)) }
+    }
+
+    fun updateTranslationText(text: String) {
+        _uiState.update { it.copy(translationText = text) }
+    }
+
+    fun updateCustomStartCommand(cmd: String) {
+        _uiState.update { it.copy(lookConfig = it.lookConfig.copy(customStartCommand = cmd)) }
+    }
+
+    fun updateCustomExitCode(code: String) {
+        _uiState.update { it.copy(lookConfig = it.lookConfig.copy(customExitCode = code)) }
+    }
+
+    fun runDeviceBenchmark() {
+        if (_uiState.value.isRunningBenchmark) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRunningBenchmark = true) }
+            val result = DeviceBenchmarkHelper.runBenchmark(appContext)
+            _uiState.update {
+                it.copy(
+                    isRunningBenchmark = false,
+                    benchmarkResult = result,
+                    statusMessage = "Benchmark selesai: Skor ${result.score}/100 (${result.tierLabel})"
+                )
+            }
+        }
+    }
+
+    fun applyBenchmarkRecommendation() {
+        val res = _uiState.value.benchmarkResult ?: return
+        _uiState.update {
+            it.copy(
+                lookConfig = it.lookConfig.copy(
+                    fps = res.recommendedFps,
+                    preferFast720p = res.recommended720p
+                ),
+                statusMessage = "Rekomendasi diterapkan: ${res.recommendedFps} FPS · ${if (res.recommended720p) "720p" else "1080p"}"
+            )
+        }
+    }
+
+    fun dismissExportSummary() {
+        _uiState.update { it.copy(exportSummary = null) }
+    }
+
     fun refreshRenderedVideos() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingRenderedVideos = true) }
@@ -977,7 +1060,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 durationSec = s.durationSec,
                 lyrics = s.lyrics,
                 lookConfig = s.lookConfig,
-                watermarkText = s.watermarkText
+                watermarkText = s.watermarkText,
+                translationText = s.translationText,
+                detectedBpm = s.detectedBpm
             )
         )
     }
@@ -994,7 +1079,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 durationSec = s.durationSec,
                 lyrics = s.lyrics,
                 lookConfig = s.lookConfig,
-                watermarkText = s.watermarkText
+                watermarkText = s.watermarkText,
+                translationText = s.translationText,
+                detectedBpm = s.detectedBpm
             )
         )
     }
@@ -1248,22 +1335,28 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         saveCurrentDraft(status = "RENDERED_ANDROID")
         if (savedGalleryUri != null) {
+            val s = _uiState.value
+            val summary = ExportSummaryInfo(
+                fileName = fileName,
+                savedUriString = savedGalleryUri,
+                fallbackPath = fallbackCachePath,
+                resolutionLabel = if (s.lookConfig.preferFast720p) "720x1280" else "1080x1920",
+                fps = s.lookConfig.fps,
+                durationSec = computeEffectiveDurationSec(),
+                fileSizeBytes = fallbackCachePath?.let { java.io.File(it).takeIf { f -> f.exists() }?.length() } ?: 0L,
+                ideThemeName = s.lookConfig.ideTheme.displayName,
+                cameraPresetName = s.lookConfig.cameraPreset.label
+            )
             _uiState.update {
                 it.copy(
                     activeLocalRender = null,
                     lastSavedVideoUri = savedGalleryUri,
                     lastSavedVideoName = fileName,
+                    exportSummary = summary,
                     statusMessage = "Selesai! Video tersimpan di Galeri (Movies/KinetiCode/$fileName)."
                 )
             }
-            viewModelScope.launch {
-            settingsStore.watermarkFlow.collect { savedWm ->
-                if (savedWm != null) {
-                    _uiState.update { it.copy(watermarkText = savedWm) }
-                }
-            }
-        }
-        refreshRenderedVideos()
+            refreshRenderedVideos()
         } else if (fallbackCachePath != null) {
             val entry = ExtractedArtifactEntry(
                 fileName = fileName,
@@ -1856,6 +1949,37 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             put("cameraPreset", s.lookConfig.cameraPreset.name)
             put("lyricCount", s.lyrics.size)
         }.toString(2)
+    }
+
+    private fun estimateBpmFromPeaks(peaks: List<Float>, totalDurationSec: Double): Pair<Int, String> {
+        if (peaks.size < 16 || totalDurationSec <= 3.0) return 112 to "112 BPM · Medium"
+        val avg = peaks.average().toFloat()
+        val threshold = (avg * 1.18f).coerceAtLeast(0.25f)
+        val localMaxIndices = mutableListOf<Int>()
+        for (i in 1 until peaks.lastIndex) {
+            if (peaks[i] > threshold && peaks[i] >= peaks[i - 1] && peaks[i] >= peaks[i + 1]) {
+                if (localMaxIndices.isEmpty() || i - localMaxIndices.last() >= 2) {
+                    localMaxIndices.add(i)
+                }
+            }
+        }
+        val secPerBar = totalDurationSec / peaks.size.toDouble()
+        val rawBpm = if (localMaxIndices.size >= 3) {
+            val diffs = localMaxIndices.zipWithNext { a, b -> (b - a) * secPerBar }
+            val medianBeatSec = diffs.sorted()[diffs.size / 2].coerceIn(0.28, 1.2)
+            var bpm = (60.0 / medianBeatSec).toInt()
+            while (bpm < 72) bpm *= 2
+            while (bpm > 168) bpm /= 2
+            bpm.coerceIn(72, 168)
+        } else 112
+
+        val label = when {
+            rawBpm < 90 -> "$rawBpm BPM · Slow Chill"
+            rawBpm < 118 -> "$rawBpm BPM · Groovy"
+            rawBpm < 138 -> "$rawBpm BPM · Upbeat"
+            else -> "$rawBpm BPM · Energetic"
+        }
+        return rawBpm to label
     }
 
     private fun round2(v: Double): Double = round(v * 100.0) / 100.0

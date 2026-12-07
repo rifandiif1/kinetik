@@ -122,6 +122,102 @@ fun RendersScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // ── RENDER QUEUE & PROGRESS DASHBOARD ──
+            item {
+                val activeRuns = state.workflowRuns.count { it.status == "in_progress" || it.status == "queued" }
+                val completedRuns = state.workflowRuns.count { it.status == "completed" && it.conclusion == "success" }
+                val rt = remember { Runtime.getRuntime() }
+                val usedMb = ((rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L)).coerceAtLeast(1L)
+                val maxMb = (rt.maxMemory() / (1024L * 1024L)).coerceAtLeast(1L)
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(SurfaceElevated)
+                        .border(1.dp, BorderHairline, RoundedCornerShape(16.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Filled.Speed, contentDescription = null, tint = SyntaxEmerald, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = "Render Queue & Dashboard",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = TextPrimary
+                            )
+                        }
+                        Text(
+                            text = "RAM: ${usedMb}/${maxMb} MB",
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 10.5.sp,
+                            color = SyntaxBlue
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(SurfaceCard)
+                                .padding(10.dp)
+                        ) {
+                            Text("Antrean Aktif", fontSize = 10.sp, color = TextMuted)
+                            Text(
+                                text = if (activeRuns > 0) "$activeRuns berjalan" else "Siap (Idle)",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (activeRuns > 0) SyntaxAmber else SyntaxEmerald
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(SurfaceCard)
+                                .padding(10.dp)
+                        ) {
+                            Text("Target Render", fontSize = 10.sp, color = TextMuted)
+                            Text(
+                                text = "${state.lookConfig.fps} FPS · ${if (state.lookConfig.preferFast720p) "720p" else "1080p"}",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SyntaxBlue
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(SurfaceCard)
+                                .padding(10.dp)
+                        ) {
+                            Text("Cloud Selesai", fontSize = 10.sp, color = TextMuted)
+                            Text(
+                                text = "$completedRuns video",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary
+                            )
+                        }
+                    }
+                }
+            }
+
             // ── 9:16 RENDERED VIDEO GALLERY GRID ──
             item {
                 Row(

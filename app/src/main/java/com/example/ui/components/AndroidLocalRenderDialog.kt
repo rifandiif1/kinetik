@@ -77,6 +77,7 @@ import com.example.R
 import com.example.data.remote.MultiConnectionTransfer
 import com.example.domain.AndroidAudioProcessor
 import com.example.domain.AndroidVideoEncoder
+import com.example.service.RenderForegroundService
 import com.example.ui.theme.BorderHairline
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.OledBlack
@@ -136,13 +137,21 @@ fun AndroidLocalRenderDialog(
     var fpsHistory by remember { mutableStateOf<List<Float>>(emptyList()) }
     var liveFrameThumb by remember { mutableStateOf<ImageBitmap?>(null) }
 
-    // Keep screen awake during on-device GPU render
+    // Keep screen awake & run Foreground Service notification during on-device GPU render
     DisposableEffect(Unit) {
         val activity = context.findActivity()
         activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        RenderForegroundService.start(context, "Render: ${request.songTitle}")
         onDispose {
             activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            RenderForegroundService.stop(context)
         }
+    }
+
+    LaunchedEffect((progress * 100).roundToInt(), phaseText) {
+        val pct = (progress * 100f).roundToInt().coerceIn(0, 100)
+        val fpsLabel = if (liveFps > 0.1f) String.format(Locale.US, " · %.1f fps", liveFps) else ""
+        RenderForegroundService.update(context, "Render: ${request.songTitle}", pct, "$phaseText$fpsLabel")
     }
 
     val engineReadyDeferred = remember { CompletableDeferred<Double>() }

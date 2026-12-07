@@ -90,6 +90,26 @@ enum class CameraPreset(
     )
 }
 
+enum class IdeTheme(
+    val displayName: String,
+    val bgHex: String,
+    val surfaceHex: String,
+    val kwHex: String,
+    val fnHex: String,
+    val strHex: String,
+    val numHex: String,
+    val commentHex: String,
+    val accentHex: String
+) {
+    ONE_DARK("One Dark Pro", "#090b10", "#111622", "#c678dd", "#61afef", "#98c379", "#d19a66", "#5c6370", "#61afef"),
+    DRACULA("Dracula", "#13111c", "#21222c", "#ff79c6", "#50fa7b", "#f1fa8c", "#bd93f9", "#6272a4", "#bd93f9"),
+    TOKYO_NIGHT("Tokyo Night", "#0f1018", "#1a1b26", "#bb9af7", "#7aa2f7", "#9ece6a", "#ff9e64", "#565f89", "#7aa2f7"),
+    CATPPUCCIN("Catppuccin", "#11111b", "#1e1e2e", "#cba6f7", "#89b4fa", "#a6e3a1", "#fab387", "#6c7086", "#cba6f7"),
+    GRUVBOX("Gruvbox", "#141210", "#282828", "#fb4934", "#83a598", "#b8bb26", "#d3869b", "#928374", "#fe8019"),
+    MONOKAI_PRO("Monokai Pro", "#121114", "#2d2a2e", "#ff6188", "#a9dc76", "#ffd866", "#ab9df2", "#727072", "#78dce8"),
+    GITHUB_DARK("GitHub Dark", "#090c10", "#0d1117", "#ff7b72", "#d2a8ff", "#a5d6ff", "#79c0ff", "#8b949e", "#58a6ff")
+}
+
 data class LyricWord(
     val text: String,
     val startSec: Double,
@@ -124,6 +144,7 @@ data class MediaFileInfo(
 
 data class LookConfig(
     val cameraPreset: CameraPreset = CameraPreset.BOLDER_BERANI,
+    val ideTheme: IdeTheme = IdeTheme.ONE_DARK,
     val blurAmount: Float = 1.4f,
     val monitorFx: Float = 1.0f,
     val darkFx: Float = 1.0f,
@@ -133,7 +154,34 @@ data class LookConfig(
     val scrollKeepRow: Int = 14,
     val highlightWord: String = "",
     val outroEnabled: Boolean = true,
-    val outroMessage: String = ""
+    val outroMessage: String = "",
+    val bassShakeEnabled: Boolean = true,
+    val bassShakeIntensity: Float = 1.0f,
+    val dualLangEnabled: Boolean = false,
+    val customStartCommand: String = "",
+    val customExitCode: String = ""
+)
+
+data class DeviceBenchmarkResult(
+    val score: Int,
+    val tierLabel: String,
+    val recommendedFps: Int,
+    val recommended720p: Boolean,
+    val hardwareEncoderName: String,
+    val supports1080p120: Boolean,
+    val summary: String
+)
+
+data class ExportSummaryInfo(
+    val fileName: String,
+    val savedUriString: String?,
+    val fallbackPath: String?,
+    val resolutionLabel: String,
+    val fps: Int,
+    val durationSec: Double,
+    val fileSizeBytes: Long,
+    val ideThemeName: String,
+    val cameraPresetName: String
 )
 
 data class GitHubConfig(

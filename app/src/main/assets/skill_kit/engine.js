@@ -996,13 +996,16 @@ export async function createTypographyEngine(canvas) {
       }
     }
 
-    // Slow silky cinema Steadicam breathing
-    const weaveX = (Math.sin(t * 0.48) * 0.36 + Math.cos(t * 0.90) * 0.14) * CAMB;
-    const weaveY = (Math.cos(t * 0.58) * 0.28 + Math.sin(t * 1.05) * 0.12) * CAMB + punchY;
+    // Slow silky cinema Steadicam breathing + optional Beat & Bass Drop Auto-Camera Shake
+    const bassShakeMul = META.bassShake ? (META.bassShakeIntensity ?? 1.0) : 0.0;
+    const bassPulse = Math.max(0, kick - 0.18) * bassShakeMul;
+    const bpmScale = Math.max(0.6, Math.min(1.6, (META.bpm || 112.0) / 112.0));
+    const weaveX = (Math.sin(t * 0.48 * bpmScale) * 0.36 + Math.cos(t * 0.90 * bpmScale) * 0.14) * CAMB + Math.sin(t * 28.0) * bassPulse * 4.5;
+    const weaveY = (Math.cos(t * 0.58 * bpmScale) * 0.28 + Math.sin(t * 1.05 * bpmScale) * 0.12) * CAMB + punchY + Math.cos(t * 33.0) * bassPulse * 4.5;
 
-    const driftYaw = Math.sin(t * 0.30) * 0.026 + Math.cos(t * 0.16) * 0.014;
-    const driftPitch = Math.cos(t * 0.25) * 0.018 + Math.sin(t * 0.14) * 0.010;
-    const effDist = shot.dist * (1.0 - kick * 0.007 * CAMB - vocal * 0.006 - impactZoom);
+    const driftYaw = Math.sin(t * 0.30 * bpmScale) * 0.026 + Math.cos(t * 0.16 * bpmScale) * 0.014;
+    const driftPitch = Math.cos(t * 0.25 * bpmScale) * 0.018 + Math.sin(t * 0.14 * bpmScale) * 0.010;
+    const effDist = shot.dist * (1.0 - kick * (0.007 + 0.018 * bassShakeMul) * CAMB - vocal * 0.006 - impactZoom);
 
     const yaw = shot.yaw + driftYaw;
     const pitch = shot.pitch + driftPitch;

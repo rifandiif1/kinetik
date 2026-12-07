@@ -91,6 +91,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import com.example.data.model.IdeTheme
 import com.example.data.remote.LrclibTrack
 import com.example.ui.components.LrclibSearchDialog
 import com.example.ui.components.TapToSyncDialog
@@ -158,6 +159,14 @@ fun StudioScreen(
     onUpdateWatermarkText: (String) -> Unit,
     onUpdateOutroEnabled: (Boolean) -> Unit,
     onUpdateOutroMessage: (String) -> Unit,
+    onUpdateIdeTheme: (IdeTheme) -> Unit,
+    onUpdateBassShake: (Boolean) -> Unit,
+    onUpdateDualLangEnabled: (Boolean) -> Unit,
+    onUpdateTranslationText: (String) -> Unit,
+    onUpdateCustomStartCommand: (String) -> Unit,
+    onUpdateCustomExitCode: (String) -> Unit,
+    onRunBenchmark: () -> Unit,
+    onApplyBenchmark: () -> Unit,
     onOpenLivePreview: () -> Unit,
     onSelectFps: (Int) -> Unit,
     onSelectFast720p: (Boolean) -> Unit,
@@ -890,6 +899,66 @@ fun StudioScreen(
                         .testTag("lrc_paste_input")
                 )
 
+                // Dual-Language Translation Mode + BPM Badge
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(OledBlack)
+                        .border(1.dp, BorderHairline, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Mode Dual-Language (Terjemahan)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = if (state.detectedTempoLabel.isNotBlank()) "Tempo terdeteksi: ${state.detectedTempoLabel}" else "Sisipkan komentar // terjemahan di bawah tiap baris",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.sp,
+                                color = SyntaxBlue
+                            )
+                        }
+                        Switch(
+                            checked = state.lookConfig.dualLangEnabled,
+                            onCheckedChange = onUpdateDualLangEnabled,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = OledBlack,
+                                checkedTrackColor = SyntaxBlue,
+                                uncheckedThumbColor = TextMuted,
+                                uncheckedTrackColor = SurfaceCard
+                            )
+                        )
+                    }
+                    if (state.lookConfig.dualLangEnabled) {
+                        OutlinedTextField(
+                            value = state.translationText,
+                            onValueChange = onUpdateTranslationText,
+                            label = { Text("Terjemahan per baris (urut sesuai lirik)", fontSize = 11.sp) },
+                            placeholder = { Text("Baris 1: arti lirik 1\nBaris 2: arti lirik 2", fontSize = 11.sp, color = TextMuted) },
+                            minLines = 3,
+                            maxLines = 5,
+                            textStyle = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 11.5.sp, color = SyntaxGold),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = SyntaxBlue,
+                                unfocusedBorderColor = BorderHairline,
+                                focusedContainerColor = SurfaceCard,
+                                unfocusedContainerColor = SurfaceCard
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
                 // Auto-Sync Status Pill
                 if (state.lyrics.isNotEmpty()) {
                     Row(
@@ -1199,6 +1268,188 @@ fun StudioScreen(
                                 .fillMaxWidth()
                                 .testTag("outro_terminal_message_input")
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = state.lookConfig.customStartCommand,
+                                onValueChange = onUpdateCustomStartCommand,
+                                label = { Text("Perintah Awal", fontSize = 10.5.sp) },
+                                placeholder = { Text("npm run dev", fontFamily = JetBrainsMonoFamily, fontSize = 11.sp, color = TextMuted) },
+                                singleLine = true,
+                                textStyle = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 11.5.sp, color = SyntaxBlue),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = SyntaxBlue,
+                                    unfocusedBorderColor = BorderHairline,
+                                    focusedContainerColor = SurfaceCard,
+                                    unfocusedContainerColor = SurfaceCard
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1.3f)
+                            )
+                            OutlinedTextField(
+                                value = state.lookConfig.customExitCode,
+                                onValueChange = onUpdateCustomExitCode,
+                                label = { Text("Exit Code", fontSize = 10.5.sp) },
+                                placeholder = { Text("EXIT 0 · DONE", fontFamily = JetBrainsMonoFamily, fontSize = 11.sp, color = TextMuted) },
+                                singleLine = true,
+                                textStyle = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 11.5.sp, color = SyntaxEmerald),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = SyntaxEmerald,
+                                    unfocusedBorderColor = BorderHairline,
+                                    focusedContainerColor = SurfaceCard,
+                                    unfocusedContainerColor = SurfaceCard
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+
+                // Multi-Tema IDE Editor Selector
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Tema Warna IDE",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = TextPrimary
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        IdeTheme.entries.forEach { theme ->
+                            val selected = state.lookConfig.ideTheme == theme
+                            val accent = Color(android.graphics.Color.parseColor(theme.accentHex))
+                            val bg = Color(android.graphics.Color.parseColor(theme.surfaceHex))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(bg)
+                                    .border(
+                                        width = if (selected) 1.5.dp else 1.dp,
+                                        color = if (selected) accent else BorderHairline,
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable { onUpdateIdeTheme(theme) }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(accent)
+                                    )
+                                    Text(
+                                        text = theme.displayName,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) accent else TextSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Beat & Bass Drop Auto-Camera Shake Toggle
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(OledBlack)
+                        .border(1.dp, BorderHairline, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Beat & Bass Camera Shake",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = "Kamera bergetar & zoom mikro mengikuti kick bass (${state.detectedBpm} BPM)",
+                            fontSize = 10.5.sp,
+                            color = TextMuted
+                        )
+                    }
+                    Switch(
+                        checked = state.lookConfig.bassShakeEnabled,
+                        onCheckedChange = onUpdateBassShake,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = OledBlack,
+                            checkedTrackColor = SyntaxGold,
+                            uncheckedThumbColor = TextMuted,
+                            uncheckedTrackColor = SurfaceCard
+                        )
+                    )
+                }
+
+                // Diagnostic & Device Benchmark Card
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(OledBlack)
+                        .border(1.dp, BorderHairline, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Benchmark GPU & Encoder HP",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = state.benchmarkResult?.summary ?: "Cek skor perangkat untuk rekomendasi 60/120 FPS",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.sp,
+                                color = if (state.benchmarkResult != null) SyntaxEmerald else TextMuted
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onRunBenchmark,
+                            enabled = !state.isRunningBenchmark,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = if (state.isRunningBenchmark) "Menguji..." else "Tes HP",
+                                fontSize = 11.sp,
+                                color = SyntaxBlue
+                            )
+                        }
+                    }
+                    if (state.benchmarkResult != null) {
+                        Button(
+                            onClick = onApplyBenchmark,
+                            colors = ButtonDefaults.buttonColors(containerColor = SyntaxEmerald, contentColor = OledBlack),
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Terapkan Rekomendasi (${state.benchmarkResult.recommendedFps} FPS · ${if (state.benchmarkResult.recommended720p) "720p" else "1080p"})",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.5.sp
+                            )
+                        }
                     }
                 }
 

@@ -43,7 +43,9 @@ object ChoreographyCompiler {
         val durationSec: Double,
         val lyrics: List<LyricLine>,
         val lookConfig: LookConfig,
-        val watermarkText: String = "// ig:@rifandifp"
+        val watermarkText: String = "// ig:@rifandifp",
+        val translationText: String = "",
+        val detectedBpm: Int = 112
     )
 
     private data class CodeTokenSpec(
@@ -223,8 +225,10 @@ object ChoreographyCompiler {
         sb.appendLine("  fps: 120,")
         sb.appendLine("  duration: ${fmt(duration)},")
         sb.appendLine("  totalFrames: $totalFrames,")
-        sb.appendLine("  bpm: 112.0,")
+        sb.appendLine("  bpm: ${input.detectedBpm.coerceIn(60, 200)}.0,")
         sb.appendLine("  beatPhase: 0.025,")
+        sb.appendLine("  bassShake: ${look.bassShakeEnabled},")
+        sb.appendLine("  bassShakeIntensity: ${fmt(look.bassShakeIntensity.toDouble())},")
         sb.appendLine("  gitBumpAt: ${fmt(gitBumpAt)},")
         sb.appendLine("  errorTimes: [${errorTimes.joinToString(", ") { fmt(it) }}],")
         sb.appendLine("  clearErrorAt: ${fmt(clearErrorAt)},")
@@ -247,22 +251,29 @@ object ChoreographyCompiler {
         sb.appendLine("};")
         sb.appendLine()
 
-        // Full-color One Dark Pro flat OLED syntax palette (ZERO gradients — matches viral VS Code look!)
+        val ideTheme = look.ideTheme
+        sb.appendLine("export const IDE_THEME = {")
+        sb.appendLine("  name: '${ideTheme.displayName}',")
+        sb.appendLine("  bg: '${ideTheme.bgHex}',")
+        sb.appendLine("  surface: '${ideTheme.surfaceHex}',")
+        sb.appendLine("  accent: '${ideTheme.accentHex}',")
+        sb.appendLine("};")
+        sb.appendLine()
         sb.appendLine("export const PALETTE = {")
-        sb.appendLine("  kw: '#c678dd',")
-        sb.appendLine("  fn: '#61afef',")
+        sb.appendLine("  kw: '${ideTheme.kwHex}',")
+        sb.appendLine("  fn: '${ideTheme.fnHex}',")
         sb.appendLine("  obj: '#e06c75',")
         sb.appendLine("  strGold: '#e5a96c',")
-        sb.appendLine("  strGreen: '#98c379',")
+        sb.appendLine("  strGreen: '${ideTheme.strHex}',")
         sb.appendLine("  teal: '#56b6c2',")
-        sb.appendLine("  orange: '#d19a66',")
+        sb.appendLine("  orange: '${ideTheme.numHex}',")
         sb.appendLine("  danger: '#ff5370',")
         sb.appendLine("  white: '#e6edf3',")
         sb.appendLine("  punct: '#b8c0cc',")
         sb.appendLine("  brGold: '#e5c07b',")
-        sb.appendLine("  brViolet: '#c678dd',")
+        sb.appendLine("  brViolet: '${ideTheme.kwHex}',")
         sb.appendLine("  brCyan: '#56b6c2',")
-        sb.appendLine("  comment: '#5c6370',")
+        sb.appendLine("  comment: '${ideTheme.commentHex}',")
         sb.appendLine("  backing: '#f472b6',")
         sb.appendLine("  gutter: '#2f3644',")
         sb.appendLine("  gutterAct: '#7d8590',")
@@ -290,9 +301,11 @@ object ChoreographyCompiler {
         val midLogT = (duration * 0.42).coerceIn(2.5, max(3.0, duration - 4.0))
         val climaxLogT = (duration * 0.72).coerceIn(midLogT + 1.0, max(midLogT + 1.5, duration - 2.5))
         val endLogT = (duration - 1.9).coerceAtLeast(climaxLogT + 0.6)
+        val customCmd = look.customStartCommand.trim().ifBlank { "${skin.runCommandPrefix} ${jsEscape(fileTitle)}" }
+        val customBadge = look.customExitCode.trim().ifBlank { "EXIT 0 · DONE" }
         val promptSlug = slug.take(14)
         sb.appendLine("export const TERMINAL_LOGS = [")
-        sb.appendLine("  { t0: 0.15, t1: 0.55, prefix: '$promptSlug@dev ', pCol: '#98c379', text: '~/$promptSlug (main*) $ ${skin.runCommandPrefix} ${jsEscape(fileTitle)}', col: '#d1d5db' },")
+        sb.appendLine("  { t0: 0.15, t1: 0.55, prefix: '$promptSlug@dev ', pCol: '#98c379', text: '~/$promptSlug (main*) $ $customCmd', col: '#d1d5db' },")
         sb.appendLine("  { t0: ${fmt(midLogT)}, t1: ${fmt(midLogT + 0.5)}, prefix: 'warn ', pCol: '#e5c07b', text: 'signal drift at ${jsEscape(fnName)}()', col: '#9ca3af' },")
         sb.appendLine("  { t0: ${fmt(climaxLogT)}, t1: ${fmt(climaxLogT + 0.5)}, prefix: 'info ', pCol: '#61afef', text: 'chorus hook locked cleanly', col: '#e5c07b' },")
         sb.appendLine("  { t0: ${fmt(endLogT)}, t1: ${fmt(endLogT + 0.55)}, prefix: '✓ ', pCol: '#98c379', text: 'compiled ${jsEscape(brand)} · 0 errors', col: '#98c379' },")
@@ -319,9 +332,9 @@ object ChoreographyCompiler {
         sb.appendLine("  enabled: ${look.outroEnabled},")
         sb.appendLine("  startT: ${fmt(outroStartT)},")
         sb.appendLine("  endT: ${fmt(duration)},")
-        sb.appendLine("  statusBadge: 'EXIT 0 · DONE',")
+        sb.appendLine("  statusBadge: '${jsEscape(customBadge)}',")
         sb.appendLine("  lines: [")
-        sb.appendLine("    { t0: ${fmt(l1T0)}, t1: ${fmt(l1T1)}, prefix: '$promptSlug@dev $ ', pCol: '#61afef', text: '${skin.runCommandPrefix} ${jsEscape(fileTitle)}', col: '#e6edf3' },")
+        sb.appendLine("    { t0: ${fmt(l1T0)}, t1: ${fmt(l1T1)}, prefix: '$promptSlug@dev $ ', pCol: '#61afef', text: '$customCmd', col: '#e6edf3' },")
         sb.appendLine("    { t0: ${fmt(l2T0)}, t1: ${fmt(l2T1)}, prefix: '▸ ', pCol: '#c678dd', text: 'running ${jsEscape(fnName)}(${jsEscape(toPascalIdentifier(input.songTitle.takeIf { !it.equals("UNTITLED", true) }.orEmpty(), "Love"))})...', col: '#9ca3af' },")
         sb.appendLine("    { t0: ${fmt(l3T0)}, t1: ${fmt(l3T1)}, prefix: '✓ Done: ', pCol: '#98c379', text: '${jsEscape(outroPoeticMsg)}', col: '#e5c07b', highlight: true },")
         sb.appendLine("    { t0: ${fmt(l4T0)}, t1: ${fmt(l4T1)}, prefix: '  ', pCol: '#5c6370', text: '${jsEscape(cleanCredit)}  ·  0 errors  ·  120fps', col: '#56b6c2' },")
@@ -518,6 +531,10 @@ object ChoreographyCompiler {
         }
         var watermarkInserted = false
         var spokenOrder = 0
+        val translationLines = input.translationText
+            .lines()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
 
         sortedLyrics.forEachIndexed { idx, lyric ->
             val prevEnd = specs.lastOrNull()?.endT ?: headerEnd
@@ -591,6 +608,28 @@ object ChoreographyCompiler {
                         isCustomized = lyric.customCode.isNotBlank()
                     )
                 )
+            }
+
+            // Dual-Language Translation Comment (`// terjemahan`) below the main lyric line
+            if (input.lookConfig.dualLangEnabled && !lyric.isPauseComment) {
+                val trText = translationLines.getOrNull((spokenOrder - 1).coerceAtLeast(0))
+                if (!trText.isNullOrBlank()) {
+                    val trPrefix = if (skin == LanguageSkin.PYTHON) "# " else "// "
+                    val trStart = (specs.lastOrNull()?.startT ?: lyric.startSec) + 0.10
+                    val trEnd = (specs.lastOrNull()?.endT ?: lyric.endSec).coerceAtLeast(trStart + 0.20)
+                    specs.add(
+                        CodeLineSpec(
+                            num = String.format(Locale.US, "%02d", lineCounter++),
+                            indent = 2,
+                            tokens = listOf(
+                                CodeTokenSpec("$trPrefix$trText", "comment", trStart, trEnd, italic = true)
+                            ),
+                            cursorColor = "#ffffff",
+                            startT = trStart,
+                            endT = trEnd
+                        )
+                    )
+                }
             }
 
             // Slip inline watermark comment (default `// ig:@rifandifp`) right between lyric lines

@@ -67,6 +67,7 @@ import com.example.ui.StudioViewModel
 import com.example.ui.components.AndroidLivePreviewDialog
 import com.example.ui.components.AndroidLocalRenderDialog
 import com.example.ui.components.AppUpdateDialog
+import com.example.ui.components.ExportSummaryDialog
 import com.example.ui.screens.GitHubScreen
 import com.example.ui.screens.RendersScreen
 import com.example.ui.screens.StudioScreen
@@ -316,6 +317,14 @@ private fun KinetiCodeApp(
                                 onUpdateWatermarkText = vm::updateWatermarkText,
                                 onUpdateOutroEnabled = vm::updateOutroEnabled,
                                 onUpdateOutroMessage = vm::updateOutroMessage,
+                                onUpdateIdeTheme = vm::updateIdeTheme,
+                                onUpdateBassShake = { enabled -> vm.updateBassShake(enabled) },
+                                onUpdateDualLangEnabled = vm::updateDualLangEnabled,
+                                onUpdateTranslationText = vm::updateTranslationText,
+                                onUpdateCustomStartCommand = vm::updateCustomStartCommand,
+                                onUpdateCustomExitCode = vm::updateCustomExitCode,
+                                onRunBenchmark = vm::runDeviceBenchmark,
+                                onApplyBenchmark = vm::applyBenchmarkRecommendation,
                                 onOpenLivePreview = vm::openLivePreview,
                                 onSelectFps = vm::updateRenderFps,
                                 onSelectFast720p = vm::updatePreferFast720p,
@@ -451,6 +460,36 @@ private fun KinetiCodeApp(
                             onStartDownload = vm::startAppUpdateDownload,
                             onInstallApk = vm::installDownloadedUpdate,
                             onDismiss = vm::dismissUpdateDialog
+                        )
+                    }
+                    state.exportSummary?.let { summary ->
+                        ExportSummaryDialog(
+                            summary = summary,
+                            onPlay = {
+                                val uriStr = summary.savedUriString ?: return@ExportSummaryDialog
+                                vm.dismissExportSummary()
+                                runCatching {
+                                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                                        setDataAndType(Uri.parse(uriStr), "video/mp4")
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(intent)
+                                }
+                            },
+                            onShare = {
+                                val uriStr = summary.savedUriString ?: return@ExportSummaryDialog
+                                vm.dismissExportSummary()
+                                runCatching {
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "video/mp4"
+                                        putExtra(Intent.EXTRA_STREAM, Uri.parse(uriStr))
+                                        putExtra(Intent.EXTRA_SUBJECT, summary.fileName)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(shareIntent, "Bagikan video KinetiCode"))
+                                }
+                            },
+                            onDismiss = vm::dismissExportSummary
                         )
                     }
                     // Real-Time Interactive 3D OLED Live Preview Dialog
