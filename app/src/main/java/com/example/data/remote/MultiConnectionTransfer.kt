@@ -39,8 +39,27 @@ object MultiConnectionTransfer {
         threadCount: Int = 6,
         acceptHeader: String? = null,
         onProgress: (percent: Int, speedMbps: Double, modeLabel: String) -> Unit
+    ) = downloadFileParallelDetailed(
+        baseClient = baseClient,
+        url = url,
+        authHeader = authHeader,
+        destFile = destFile,
+        threadCount = threadCount,
+        acceptHeader = acceptHeader
+    ) { percent, speedMbps, modeLabel, _, _ ->
+        onProgress(percent, speedMbps, modeLabel)
+    }
+
+    suspend fun downloadFileParallelDetailed(
+        baseClient: OkHttpClient,
+        url: String,
+        authHeader: String?,
+        destFile: File,
+        threadCount: Int = 6,
+        acceptHeader: String? = null,
+        onProgress: (percent: Int, speedMbps: Double, modeLabel: String, downloadedBytes: Long, totalBytes: Long) -> Unit
     ) = withContext(Dispatchers.IO) {
-        // 1. Resolve redirect cleanly so GitHub's Bearer token is NOT forwarded to signed CDN/Azure Blob URL
+        // 1. Resolve up to 5 redirects cleanly so GitHub's Bearer token is NOT forwarded to signed CDN/Azure Blob URLs
         val noRedirectClient = baseClient.newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)
@@ -49,24 +68,32 @@ object MultiConnectionTransfer {
         var targetUrl = url
         var useAuthOnTarget = !authHeader.isNullOrBlank()
 
-        val probeRedirectReq = Request.Builder()
-            .url(url)
-            .apply {
-                if (!authHeader.isNullOrBlank()) header("Authorization", authHeader)
-                if (!acceptHeader.isNullOrBlank()) header("Accept", acceptHeader)
-            }
-            .get()
-            .build()
-
-        noRedirectClient.newCall(probeRedirectReq).execute().use { resp ->
-            if (resp.code in 300..399) {
-                val loc = resp.header("Location")
-                if (!loc.isNullOrBlank()) {
-                    targetUrl = loc
-                    useAuthOnTarget = false // Pre-signed CDN/Azure URL carries its own SAS token
+        for (hop in 0 until 5) {
+            val probeRedirectReq = Request.Builder()
+                .url(targetUrl)
+                .apply {
+                    if (useAuthOnTarget && !authHeader.isNullOrBlank()) header("Authorization", authHeader)
+                    if (useAuthOnTarget && !acceptHeader.isNullOrBlank()) header("Accept", acceptHeader)
                 }
-            } else if (!resp.isSuccessful) {
-                error("Gagal mengakses file render (HTTP ${resp.code}).")
+                .get()
+                .build()
+
+            var nextUrl: String? = null
+            noRedirectClient.newCall(probeRedirectReq).execute().use { resp ->
+                if (resp.code in 300..399) {
+                    val loc = resp.header("Location")
+                    if (!loc.isNullOrBlank()) {
+                        nextUrl = loc
+                    }
+                } else if (!resp.isSuccessful) {
+                    error("Gagal mengakses file (HTTP ${resp.code}).")
+                }
+            }
+            if (nextUrl != null) {
+                targetUrl = nextUrl!!
+                useAuthOnTarget = false // Pre-signed CDN/Azure URL carries its own SAS token
+            } else {
+                break
             }
         }
 
@@ -108,7 +135,7 @@ object MultiConnectionTransfer {
             val elapsedSec = ((now - startTimeNs) / 1_000_000_000.0).coerceAtLeast(0.05)
             val speedMBs = (done / (1024.0 * 1024.0)) / elapsedSec
             val pct = if (totalLength > 0) ((done * 100L) / totalLength).toInt().coerceIn(0, 100) else 0
-            onProgress(pct, speedMBs, modeLabel)
+            onProgress(pct, speedMBs, modeLabel, done, totalLength)
         }
 
         destFile.parentFile?.mkdirs()

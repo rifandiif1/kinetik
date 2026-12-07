@@ -21,9 +21,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
@@ -53,6 +56,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.BuildConfig
 import com.example.ui.StudioUiState
 import com.example.ui.theme.BorderHairline
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -74,7 +78,9 @@ fun GitHubScreen(
     workflowYaml: String,
     onSaveConfig: (String, String, String, String) -> Unit,
     onTestConnection: () -> Unit,
-    onInstallSkillKit: () -> Unit
+    onInstallSkillKit: () -> Unit,
+    onCheckAppUpdate: () -> Unit,
+    onOpenUpdateDialog: () -> Unit
 ) {
     var owner by remember { mutableStateOf(state.githubConfig.owner) }
     var repo by remember { mutableStateOf(state.githubConfig.repo) }
@@ -390,6 +396,93 @@ fun GitHubScreen(
                             Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Hubungkan Sekarang", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            // ── In-App GitHub Updater Card (8x Multi-Thread) ──
+            val updateState = state.appUpdate
+            val updateInfo = updateState.updateInfo
+            Card(
+                colors = CardDefaults.cardColors(containerColor = SurfaceElevated),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        1.dp,
+                        if (updateInfo?.hasUpdate == true) SyntaxBlue.copy(alpha = 0.65f) else BorderHairline,
+                        RoundedCornerShape(18.dp)
+                    )
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SystemUpdate,
+                            contentDescription = null,
+                            tint = if (updateInfo?.hasUpdate == true) SyntaxBlue else SyntaxEmerald,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Updater Aplikasi Bawaan",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = "Versi terpasang: v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE} · ${BuildConfig.APP_GIT_SHA})",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 11.sp,
+                                color = TextMuted
+                            )
+                        }
+                    }
+
+                    if (!updateState.statusText.isNullOrBlank()) {
+                        Text(
+                            text = updateState.statusText,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 11.sp,
+                            color = if (updateInfo?.hasUpdate == true) SyntaxBlue else SyntaxEmerald
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onCheckAppUpdate,
+                            enabled = !updateState.isChecking && !updateState.isDownloading,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, tint = SyntaxBlue, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (updateState.isChecking) "Memeriksa..." else "Cek Update",
+                                color = SyntaxBlue,
+                                fontSize = 12.sp
+                            )
+                        }
+
+                        if (updateInfo?.hasUpdate == true || !updateState.downloadedApkPath.isNullOrBlank()) {
+                            Button(
+                                onClick = onOpenUpdateDialog,
+                                colors = ButtonDefaults.buttonColors(containerColor = SyntaxBlue, contentColor = OledBlack),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Update (8x)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
                         }
                     }
                 }

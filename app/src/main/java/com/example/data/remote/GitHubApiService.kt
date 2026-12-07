@@ -112,7 +112,7 @@ interface GitHubApiService {
 
     @GET("repos/{owner}/{repo}/releases/tags/{tag}")
     suspend fun getReleaseByTag(
-        @Header("Authorization") auth: String,
+        @Header("Authorization") auth: String?,
         @Path("owner") owner: String,
         @Path("repo") repo: String,
         @Path("tag", encoded = true) tag: String

@@ -15,6 +15,7 @@ import com.example.data.local.GitHubSettingsStore
 import com.example.data.local.RenderProjectEntity
 import com.example.data.local.RenderedVideoGallery
 import com.example.data.local.RenderedVideoItem
+import com.example.data.model.AppUpdateUiState
 import com.example.data.model.ArtifactItem
 import com.example.data.model.CameraPreset
 import com.example.data.model.ExtractedArtifactEntry
@@ -36,6 +37,8 @@ import com.example.domain.LyricTimestampParser
 import com.example.domain.PreviewCodeLine
 import com.example.ui.components.LivePreviewRequest
 import com.example.ui.components.LocalRenderRequest
+import com.example.util.AppUpdateInstaller
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -100,7 +103,8 @@ data class StudioUiState(
     val renderedVideos: List<RenderedVideoItem> = emptyList(),
     val isLoadingRenderedVideos: Boolean = false,
     val isAiSyncing: Boolean = false,
-    val aiSyncProgressText: String = ""
+    val aiSyncProgressText: String = "",
+    val appUpdate: AppUpdateUiState = AppUpdateUiState()
 ) {
     val mediaTotalDurationSec: Double
         get() = media?.durationSec?.takeIf { it > 1.0 } ?: durationSec
@@ -147,6 +151,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private var lrclibJob: Job? = null
 
     private var autoCheckedRepoKey: String = ""
+    private var autoCheckedUpdate: Boolean = false
+    private var appUpdateDownloadJob: Job? = null
     private var userEditedTitle: Boolean = false
     private var userEditedArtist: Boolean = false
 
@@ -174,6 +180,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             _uiState.update { it.copy(repoConnection = info) }
                         }
                     }
+                }
+                if (!autoCheckedUpdate) {
+                    autoCheckedUpdate = true
+                    checkForAppUpdate(manual = false)
                 }
             }
         }
@@ -1615,6 +1625,147 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 onFallbackSaf(entry)
             }
         }
+    }
+
+    fun checkForAppUpdate(manual: Boolean = true) {
+        if (_uiState.value.appUpdate.isChecking || _uiState.value.appUpdate.isDownloading) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    appUpdate = it.appUpdate.copy(
+                        isChecking = true,
+                        errorMessage = null,
+                        statusText = if (manual) "Memeriksa versi terbaru di GitHub..." else it.appUpdate.statusText
+                    )
+                )
+            }
+            val cfg = _uiState.value.githubConfig
+            githubRepo.checkForAppUpdate(cfg)
+                .onSuccess { info ->
+                    _uiState.update { state ->
+                        val prevPath = state.appUpdate.downloadedApkPath
+                        val keepApk = prevPath?.takeIf { File(it).exists() && !info.hasUpdate }
+                        state.copy(
+                            appUpdate = state.appUpdate.copy(
+                                isChecking = false,
+                                updateInfo = info,
+                                showDialog = info.hasUpdate || manual,
+                                downloadedApkPath = if (info.hasUpdate) state.appUpdate.downloadedApkPath?.takeIf { File(it).exists() } else keepApk,
+                                errorMessage = null,
+                                statusText = if (info.hasUpdate) {
+                                    "Tersedia versi baru v${info.latestVersionName} (${info.latestCommitSha.ifBlank { "latest" }})"
+                                } else {
+                                    "Sudah menggunakan versi terbaru (v${info.currentVersionName})"
+                                }
+                            )
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { state ->
+                        state.copy(
+                            appUpdate = state.appUpdate.copy(
+                                isChecking = false,
+                                errorMessage = if (manual) (err.message ?: "Gagal memeriksa update.") else null,
+                                statusText = if (manual) "Gagal memeriksa update" else state.appUpdate.statusText
+                            ),
+                            errorMessage = if (manual) (err.message ?: "Gagal memeriksa update.") else state.errorMessage
+                        )
+                    }
+                }
+        }
+    }
+
+    fun openUpdateDialog() {
+        _uiState.update {
+            it.copy(appUpdate = it.appUpdate.copy(showDialog = true, errorMessage = null))
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        _uiState.update {
+            it.copy(appUpdate = it.appUpdate.copy(showDialog = false))
+        }
+    }
+
+    fun startAppUpdateDownload() {
+        val info = _uiState.value.appUpdate.updateInfo ?: return
+        if (_uiState.value.appUpdate.isDownloading) return
+        appUpdateDownloadJob?.cancel()
+        appUpdateDownloadJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    appUpdate = it.appUpdate.copy(
+                        isDownloading = true,
+                        downloadPercent = 0,
+                        downloadSpeedText = "",
+                        downloadProgressLabel = "Menghubungkan 8x Multi-Thread...",
+                        downloadedApkPath = null,
+                        errorMessage = null
+                    )
+                )
+            }
+            val cfg = _uiState.value.githubConfig
+            githubRepo.downloadAppUpdateApk(appContext, cfg, info) { pct, speed, label ->
+                _uiState.update {
+                    it.copy(
+                        appUpdate = it.appUpdate.copy(
+                            downloadPercent = pct,
+                            downloadSpeedText = speed,
+                            downloadProgressLabel = label
+                        )
+                    )
+                }
+            }.onSuccess { apkFile ->
+                _uiState.update {
+                    it.copy(
+                        appUpdate = it.appUpdate.copy(
+                            isDownloading = false,
+                            downloadPercent = 100,
+                            downloadedApkPath = apkFile.absolutePath,
+                            downloadProgressLabel = "Siap diinstall (${apkFile.name})",
+                            errorMessage = null
+                        )
+                    )
+                }
+                installDownloadedUpdate()
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        appUpdate = it.appUpdate.copy(
+                            isDownloading = false,
+                            errorMessage = err.message ?: "Download update gagal."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun installDownloadedUpdate() {
+        val path = _uiState.value.appUpdate.downloadedApkPath ?: return
+        val file = File(path)
+        AppUpdateInstaller.installApk(appContext, file)
+            .onSuccess { result ->
+                if (result == AppUpdateInstaller.InstallLaunchResult.NEEDS_UNKNOWN_SOURCES_PERMISSION) {
+                    _uiState.update {
+                        it.copy(
+                            appUpdate = it.appUpdate.copy(
+                                errorMessage = "Izinkan 'Install unknown apps' untuk KinetiCode di Pengaturan, lalu ketuk Install APK lagi."
+                            )
+                        )
+                    }
+                }
+            }
+            .onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        appUpdate = it.appUpdate.copy(
+                            errorMessage = err.message ?: "Gagal membuka installer APK."
+                        )
+                    )
+                }
+            }
     }
 
     fun readBundledWorkflowYaml(): String {

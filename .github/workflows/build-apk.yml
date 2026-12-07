@@ -61,17 +61,25 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Prepare Debug Keystore
+      - name: Prepare Debug Keystore (Consistent Signing Key)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ -f "debug.keystore.base64" ]; then
-            echo "Decoding debug.keystore from debug.keystore.base64..."
+            echo "Decoding consistent debug.keystore from debug.keystore.base64..."
             base64 -d debug.keystore.base64 > debug.keystore
           elif [ ! -f "debug.keystore" ]; then
-            echo "Generating fallback debug.keystore..."
+            echo "Generating consistent debug.keystore & saving debug.keystore.base64 to repo..."
             keytool -genkey -v -keystore debug.keystore \
               -storepass android -alias androiddebugkey -keypass android \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
+            base64 -w 0 debug.keystore > debug.keystore.base64
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add debug.keystore.base64
+            git commit -m "chore(signing): save consistent debug.keystore.base64 [skip ci]" || true
+            git push || true
           fi
 
       - name: Auto-Configure Same Repository (.env)
@@ -119,7 +127,13 @@ jobs:
 
       - name: Build Debug APK
         if: ${{ github.event.inputs.build_type != 'release' }}
+        env:
+          APP_VERSION_CODE: ${{ github.run_number }}
+          APP_VERSION_NAME: 1.0.${{ github.run_number }}
+          APP_GIT_SHA: ${{ github.sha }}
         run: |
+          export APP_VERSION_CODE=$((GITHUB_RUN_NUMBER + 100))
+          export APP_GIT_SHA="${GITHUB_SHA:0:7}"
           gradle :app:assembleDebug --no-daemon --stacktrace
           mkdir -p dist
           cp app/build/outputs/apk/debug/app-debug.apk dist/KinetiCode-debug.apk
@@ -135,6 +149,9 @@ jobs:
             echo "::error::Build release memerlukan GitHub Secrets: RELEASE_KEYSTORE_BASE64, STORE_PASSWORD, dan KEY_PASSWORD. Gunakan build_type=debug jika belum punya keystore release."
             exit 1
           fi
+          export APP_VERSION_CODE=$((GITHUB_RUN_NUMBER + 100))
+          export APP_VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
+          export APP_GIT_SHA="${GITHUB_SHA:0:7}"
           echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
           gradle :app:assembleRelease --no-daemon --stacktrace
           mkdir -p dist
@@ -148,12 +165,29 @@ jobs:
           set -e
           TAG="latest-apk"
           TITLE="KinetiCode Android APK (Latest)"
-          NOTES=$(printf "Build otomatis dari commit \`%s\` · Run #%s (%s).\n\nUnduh file \`.apk\` di bagian **Assets** di bawah lalu install langsung di perangkat Android Anda. Menggunakan GitHub Releases (bebas kuota Artifact 500 MB)." "${GITHUB_SHA:0:7}" "${GITHUB_RUN_NUMBER}" "${BUILD_TYPE}")
+          APP_VER_CODE=$((GITHUB_RUN_NUMBER + 100))
+          APP_VER_NAME="1.0.${GITHUB_RUN_NUMBER}"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          APK_PATH=$(ls dist/*.apk | head -n 1)
+          APK_NAME=$(basename "$APK_PATH")
+          APK_SIZE=$(stat -c%s "$APK_PATH")
+          cat <<EOF > dist/version.json
+          {
+            "versionCode": ${APP_VER_CODE},
+            "versionName": "${APP_VER_NAME}",
+            "runNumber": ${GITHUB_RUN_NUMBER},
+            "commitSha": "${SHORT_SHA}",
+            "buildType": "${BUILD_TYPE}",
+            "apkName": "${APK_NAME}",
+            "apkSize": ${APK_SIZE}
+          }
+          EOF
+          NOTES=$(printf "Build otomatis dari commit \`%s\` · Run #%s (v%s · code %s · %s).\n\nUnduh file \`.apk\` di bagian **Assets** di bawah atau langsung update dari dalam aplikasi KinetiCode." "${SHORT_SHA}" "${GITHUB_RUN_NUMBER}" "${APP_VER_NAME}" "${APP_VER_CODE}" "${BUILD_TYPE}")
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/*.apk --clobber
+            gh release upload "$TAG" dist/*.apk dist/version.json --clobber
             gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
           else
-            gh release create "$TAG" dist/*.apk --title "$TITLE" --notes "$NOTES" --latest
+            gh release create "$TAG" dist/*.apk dist/version.json --title "$TITLE" --notes "$NOTES" --latest
           fi
 
       - name: Cleanup Old Actions Artifacts (Free Storage Quota)

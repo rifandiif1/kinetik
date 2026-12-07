@@ -180,3 +180,32 @@ data class RepoConnectionResult(
     val isPrivate: Boolean,
     val workflowInstalled: Boolean
 )
+
+data class AppUpdateInfo(
+    val hasUpdate: Boolean,
+    val currentVersionName: String,
+    val currentVersionCode: Int,
+    val currentCommitSha: String,
+    val latestVersionName: String,
+    val latestVersionCode: Int,
+    val latestCommitSha: String,
+    val apkName: String,
+    val apkSizeBytes: Long,
+    val downloadUrl: String,
+    val isApiAssetUrl: Boolean,
+    val releaseNotes: String,
+    val htmlUrl: String
+)
+
+data class AppUpdateUiState(
+    val isChecking: Boolean = false,
+    val updateInfo: AppUpdateInfo? = null,
+    val showDialog: Boolean = false,
+    val isDownloading: Boolean = false,
+    val downloadPercent: Int = 0,
+    val downloadSpeedText: String = "",
+    val downloadProgressLabel: String = "",
+    val downloadedApkPath: String? = null,
+    val errorMessage: String? = null,
+    val statusText: String? = null
+)

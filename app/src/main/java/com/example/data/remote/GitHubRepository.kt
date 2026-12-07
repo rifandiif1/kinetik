@@ -1,8 +1,12 @@
 package com.example.data.remote
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.util.Base64
+import com.example.BuildConfig
+import com.example.data.model.AppUpdateInfo
 import com.example.data.model.ArtifactItem
 import com.example.data.model.ExtractedArtifactEntry
 import com.example.data.model.GitHubConfig
@@ -20,6 +24,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import java.io.File
@@ -36,11 +41,15 @@ class GitHubRepository {
         const val WORKFLOW_FILE = "render-video.yml"
         const val WORKFLOW_PATH = ".github/workflows/render-video.yml"
         const val RENDER_JOBS_BRANCH = "render-jobs"
+        const val DEFAULT_UPDATE_OWNER = "rifandiif1"
+        const val DEFAULT_UPDATE_REPO = "kinetik"
+        const val UPDATE_RELEASE_TAG = "latest-apk"
         private const val MAX_BLOB_BYTES = 45L * 1024L * 1024L
         private const val MULTI_UPLOAD_THRESHOLD_BYTES = 3 * 1024 * 1024 // Split media > 3 MB for parallel upload
         private const val UPLOAD_CHUNK_BYTES = 2 * 1024 * 1024           // 2 MB per parallel upload part
         private const val UPLOAD_CONCURRENCY = 4                         // 4 parallel upload threads
         private const val DOWNLOAD_CONCURRENCY = 6                       // 6 parallel download threads
+        private const val UPDATE_DOWNLOAD_CONCURRENCY = 8                // 8 parallel threads for fast APK update
     }
 
     private val okHttp: OkHttpClient = OkHttpClient.Builder()
@@ -564,6 +573,152 @@ class GitHubRepository {
             error("Gagal update branch '$targetBranch' (HTTP ${updateResp.code()}): ${parseErrorBody(updateResp.errorBody()?.string())}")
         }
         return newCommitSha
+    }
+
+    suspend fun checkForAppUpdate(config: GitHubConfig): Result<AppUpdateInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val owner = config.owner.trim().ifBlank { DEFAULT_UPDATE_OWNER }
+            val repo = config.repo.trim().ifBlank { DEFAULT_UPDATE_REPO }
+            val auth = config.token.trim().takeIf { it.isNotBlank() }?.let { authHeader(it) }
+
+            val relResp = api.getReleaseByTag(auth, owner, repo, UPDATE_RELEASE_TAG)
+            if (!relResp.isSuccessful) {
+                error("Gagal memeriksa update dari $owner/$repo (HTTP ${relResp.code()}).")
+            }
+            val release = relResp.body() ?: error("Data release GitHub kosong.")
+            val assets = release.assets
+
+            // Prefer version.json asset written by build-apk.yml
+            val manifestAsset = assets.firstOrNull { it.name.equals("version.json", ignoreCase = true) }
+            val manifest = if (manifestAsset != null) {
+                fetchVersionManifest(manifestAsset, auth)
+            } else null
+
+            val preferredApkName = if (BuildConfig.BUILD_TYPE == "release") "KinetiCode-release.apk" else "KinetiCode-debug.apk"
+            val apkAsset = assets.firstOrNull { it.name.equals(preferredApkName, ignoreCase = true) }
+                ?: assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
+                ?: error("File APK belum tersedia di Release '$UPDATE_RELEASE_TAG'.")
+
+            val notes = release.body.orEmpty()
+            val fallbackRun = Regex("Run #(\\d+)").find(notes)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+            val fallbackSha = Regex("commit `([a-fA-F0-9]{6,12})`").find(notes)?.groupValues?.getOrNull(1).orEmpty()
+
+            val remoteCode = manifest?.versionCode?.takeIf { it > 0 }
+                ?: if (fallbackRun > 0) fallbackRun + 100 else 0
+            val remoteName = manifest?.versionName?.takeIf { it.isNotBlank() }
+                ?: if (fallbackRun > 0) "1.0.$fallbackRun" else "Latest"
+            val remoteSha = manifest?.commitSha?.takeIf { it.isNotBlank() } ?: fallbackSha
+
+            val hasUpdate = when {
+                remoteCode > BuildConfig.VERSION_CODE -> true
+                remoteCode == BuildConfig.VERSION_CODE &&
+                    remoteSha.isNotBlank() &&
+                    BuildConfig.APP_GIT_SHA != "local" &&
+                    !remoteSha.equals(BuildConfig.APP_GIT_SHA, ignoreCase = true) -> true
+                else -> false
+            }
+
+            val useApiUrl = auth != null && apkAsset.apiUrl.isNotBlank()
+            val dlUrl = if (useApiUrl) apkAsset.apiUrl else apkAsset.browserDownloadUrl.ifBlank { apkAsset.apiUrl }
+
+            AppUpdateInfo(
+                hasUpdate = hasUpdate,
+                currentVersionName = BuildConfig.VERSION_NAME,
+                currentVersionCode = BuildConfig.VERSION_CODE,
+                currentCommitSha = BuildConfig.APP_GIT_SHA,
+                latestVersionName = remoteName,
+                latestVersionCode = remoteCode,
+                latestCommitSha = remoteSha,
+                apkName = apkAsset.name,
+                apkSizeBytes = apkAsset.size,
+                downloadUrl = dlUrl,
+                isApiAssetUrl = useApiUrl,
+                releaseNotes = notes,
+                htmlUrl = release.htmlUrl.ifBlank { "https://github.com/$owner/$repo/releases/tag/$UPDATE_RELEASE_TAG" }
+            )
+        }
+    }
+
+    private fun fetchVersionManifest(asset: ReleaseAssetDto, auth: String?): AppVersionManifestDto? {
+        return runCatching {
+            val useApi = auth != null && asset.apiUrl.isNotBlank()
+            val url = if (useApi) asset.apiUrl else asset.browserDownloadUrl.ifBlank { asset.apiUrl }
+            val req = Request.Builder()
+                .url(url)
+                .apply {
+                    if (useApi && auth != null) {
+                        header("Authorization", auth)
+                        header("Accept", "application/octet-stream")
+                    }
+                }
+                .get()
+                .build()
+            okHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val raw = resp.body?.string().orEmpty()
+                if (raw.isBlank()) return@runCatching null
+                moshi.adapter(AppVersionManifestDto::class.java).fromJson(raw)
+            }
+        }.getOrNull()
+    }
+
+    suspend fun downloadAppUpdateApk(
+        context: Context,
+        config: GitHubConfig,
+        updateInfo: AppUpdateInfo,
+        onProgress: (percent: Int, speedText: String, progressLabel: String) -> Unit
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val updatesDir = File(context.cacheDir, "apk_updates").apply {
+                if (exists()) {
+                    listFiles()?.forEach { it.delete() }
+                } else {
+                    mkdirs()
+                }
+            }
+            val safeName = File(updateInfo.apkName.ifBlank { "KinetiCode-update.apk" }).name
+            val destFile = File(updatesDir, safeName)
+            val auth = if (updateInfo.isApiAssetUrl) {
+                config.token.trim().takeIf { it.isNotBlank() }?.let { authHeader(it) }
+            } else null
+
+            MultiConnectionTransfer.downloadFileParallelDetailed(
+                baseClient = okHttp,
+                url = updateInfo.downloadUrl,
+                authHeader = auth,
+                destFile = destFile,
+                threadCount = UPDATE_DOWNLOAD_CONCURRENCY,
+                acceptHeader = if (updateInfo.isApiAssetUrl) "application/octet-stream" else null
+            ) { pct, speedMBs, mode, doneBytes, totalBytes ->
+                val doneMb = String.format(Locale.US, "%.1f", doneBytes / (1024.0 * 1024.0))
+                val totalRef = if (totalBytes > 0) totalBytes else updateInfo.apkSizeBytes
+                val totalMb = String.format(Locale.US, "%.1f", totalRef / (1024.0 * 1024.0))
+                val speed = MultiConnectionTransfer.formatSpeed(speedMBs)
+                onProgress(pct, speed, "$doneMb / $totalMb MB · $mode · $speed")
+            }
+
+            if (!destFile.exists() || destFile.length() < 100_000L) {
+                error("File APK hasil unduhan tidak lengkap atau rusak.")
+            }
+            if (updateInfo.apkSizeBytes > 0 && destFile.length() != updateInfo.apkSizeBytes) {
+                error("Ukuran APK tidak cocok (${destFile.length()} vs ${updateInfo.apkSizeBytes} bytes). Silakan coba unduh ulang.")
+            }
+
+            // Verify packageName matches so Android doesn't fail with a package conflict
+            val pm = context.packageManager
+            val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(destFile.absolutePath, PackageManager.PackageInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(destFile.absolutePath, 0)
+            } ?: error("APK tidak valid atau korup.")
+
+            if (pkgInfo.packageName != context.packageName) {
+                error("Package ID APK (${pkgInfo.packageName}) tidak cocok dengan aplikasi ini (${context.packageName}).")
+            }
+
+            destFile
+        }
     }
 
     private fun readAssetBytes(context: Context, assetPath: String): ByteArray {

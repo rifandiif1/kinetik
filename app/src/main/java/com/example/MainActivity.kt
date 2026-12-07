@@ -66,6 +66,7 @@ import androidx.navigation.compose.rememberNavController
 import com.example.ui.StudioViewModel
 import com.example.ui.components.AndroidLivePreviewDialog
 import com.example.ui.components.AndroidLocalRenderDialog
+import com.example.ui.components.AppUpdateDialog
 import com.example.ui.screens.GitHubScreen
 import com.example.ui.screens.RendersScreen
 import com.example.ui.screens.StudioScreen
@@ -406,7 +407,9 @@ private fun KinetiCodeApp(
                                 workflowYaml = workflowYaml,
                                 onSaveConfig = vm::updateGitHubConfig,
                                 onTestConnection = vm::testGitHubConnection,
-                                onInstallSkillKit = vm::installSkillKitToRepo
+                                onInstallSkillKit = vm::installSkillKitToRepo,
+                                onCheckAppUpdate = { vm.checkForAppUpdate(manual = true) },
+                                onOpenUpdateDialog = vm::openUpdateDialog
                             )
                         }
                     }
@@ -440,6 +443,15 @@ private fun KinetiCodeApp(
                                 )
                             }
                         }
+                    }
+                    if (state.appUpdate.showDialog) {
+                        AppUpdateDialog(
+                            updateState = state.appUpdate,
+                            onCheckAgain = { vm.checkForAppUpdate(manual = true) },
+                            onStartDownload = vm::startAppUpdateDownload,
+                            onInstallApk = vm::installDownloadedUpdate,
+                            onDismiss = vm::dismissUpdateDialog
+                        )
                     }
                     // Real-Time Interactive 3D OLED Live Preview Dialog
                     state.activeLivePreview?.let { previewReq ->

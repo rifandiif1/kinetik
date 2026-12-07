@@ -16,8 +16,13 @@ android {
     applicationId = "com.aistudio.kineticode.vxqrmn"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 100
+    versionName = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.0.0"
+
+    val appGitSha = System.getenv("APP_GIT_SHA")?.takeIf { it.isNotBlank() } ?: "local"
+    val appBuildNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
+    buildConfigField("String", "APP_GIT_SHA", "\"$appGitSha\"")
+    buildConfigField("int", "APP_BUILD_NUMBER", "$appBuildNumber")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

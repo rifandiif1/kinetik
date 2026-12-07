@@ -138,6 +138,7 @@ data class ReleaseDto(
     @Json(name = "id") val id: Long,
     @Json(name = "tag_name") val tagName: String,
     @Json(name = "name") val name: String? = null,
+    @Json(name = "body") val body: String? = null,
     @Json(name = "html_url") val htmlUrl: String = "",
     @Json(name = "assets") val assets: List<ReleaseAssetDto> = emptyList()
 )
@@ -149,5 +150,17 @@ data class ReleaseAssetDto(
     @Json(name = "size") val size: Long,
     @Json(name = "url") val apiUrl: String,
     @Json(name = "browser_download_url") val browserDownloadUrl: String = "",
-    @Json(name = "created_at") val createdAt: String = ""
+    @Json(name = "created_at") val createdAt: String = "",
+    @Json(name = "updated_at") val updatedAt: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class AppVersionManifestDto(
+    @Json(name = "versionCode") val versionCode: Int = 0,
+    @Json(name = "versionName") val versionName: String = "",
+    @Json(name = "runNumber") val runNumber: Int = 0,
+    @Json(name = "commitSha") val commitSha: String = "",
+    @Json(name = "buildType") val buildType: String = "debug",
+    @Json(name = "apkName") val apkName: String = "",
+    @Json(name = "apkSize") val apkSize: Long = 0L
 )
