@@ -187,6 +187,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
+        viewModelScope.launch {
+            settingsStore.watermarkFlow.collect { savedWm ->
+                if (savedWm != null) {
+                    _uiState.update { it.copy(watermarkText = savedWm) }
+                }
+            }
+        }
         refreshRenderedVideos()
     }
 
@@ -505,11 +512,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateWatermarkText(text: String) {
+        val cleaned = text.trim()
         _uiState.update {
-            it.copy(
-                watermarkText = text.trim(),
-                statusMessage = if (text.isBlank()) "Watermark disembunyikan." else "Watermark diperbarui."
-            )
+            it.copy(watermarkText = cleaned)
+        }
+        viewModelScope.launch {
+            settingsStore.saveWatermark(cleaned)
         }
     }
 
@@ -615,13 +623,24 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun searchLrclibLyrics(query: String) {
+    fun searchLrclibLyrics(query: String, preferPlainOvh: Boolean = false) {
         val trimmed = query.trim()
         if (trimmed.isBlank()) return
         lrclibJob?.cancel()
         lrclibJob = viewModelScope.launch {
             _uiState.update { it.copy(isSearchingLrclib = true, lrclibError = null) }
-            val res = lrclibRepo.searchLyrics(query = trimmed)
+            val res = if (preferPlainOvh) {
+                lrclibRepo.searchPlainLyricsOvh(trimmed)
+            } else {
+                val lrcRes = lrclibRepo.searchLyrics(query = trimmed)
+                val lrcList = lrcRes.getOrNull().orEmpty()
+                if (lrcList.isNotEmpty()) {
+                    lrcRes
+                } else {
+                    // Fallback automatically to Lyrics.ovh plain lyrics if LRCLIB has no matches
+                    lrclibRepo.searchPlainLyricsOvh(trimmed)
+                }
+            }
             res.onSuccess { list ->
                 _uiState.update {
                     it.copy(
@@ -634,7 +653,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update {
                     it.copy(
                         isSearchingLrclib = false,
-                        lrclibError = err.message ?: "Gagal menghubungi LRCLIB. Periksa koneksi internet."
+                        lrclibError = err.message ?: "Gagal menghubungi server lirik. Periksa koneksi internet."
                     )
                 }
             }
@@ -946,6 +965,23 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(tapSyncIndex = 0) }
     }
 
+    fun computeEffectiveDurationSec(): Double {
+        val s = _uiState.value
+        return ChoreographyCompiler.computeEffectiveDurationSec(
+            ChoreographyCompiler.CompileInput(
+                songTitle = s.songTitle.ifBlank { "UNTITLED" },
+                artistName = s.artistName,
+                fileName = s.fileName,
+                fnName = s.fnName,
+                languageSkin = s.languageSkin,
+                durationSec = s.durationSec,
+                lyrics = s.lyrics,
+                lookConfig = s.lookConfig,
+                watermarkText = s.watermarkText
+            )
+        )
+    }
+
     fun compileCurrentChoreography(): String {
         val s = _uiState.value
         return ChoreographyCompiler.compile(
@@ -1175,6 +1211,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             s.songTitle.ifBlank { media.displayName.substringBeforeLast('.') }
         )
         val choreographyJs = compileCurrentChoreography()
+        val effectiveDuration = computeEffectiveDurationSec()
         _uiState.update {
             it.copy(
                 activeLivePreview = null,
@@ -1183,7 +1220,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     songTitle = s.songTitle.ifBlank { "KinetiCode" },
                     mediaUriString = media.uriString,
                     startSec = s.startSec,
-                    durationSec = s.durationSec.coerceAtLeast(3.0),
+                    durationSec = effectiveDuration.coerceAtLeast(3.0),
                     choreographyJs = choreographyJs,
                     fps = s.lookConfig.fps,
                     preferFast720p = s.lookConfig.preferFast720p
@@ -1219,7 +1256,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     statusMessage = "Selesai! Video tersimpan di Galeri (Movies/KinetiCode/$fileName)."
                 )
             }
-            refreshRenderedVideos()
+            viewModelScope.launch {
+            settingsStore.watermarkFlow.collect { savedWm ->
+                if (savedWm != null) {
+                    _uiState.update { it.copy(watermarkText = savedWm) }
+                }
+            }
+        }
+        refreshRenderedVideos()
         } else if (fallbackCachePath != null) {
             val entry = ExtractedArtifactEntry(
                 fileName = fileName,
@@ -1267,6 +1311,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val jobId = generateJobId(s.songTitle)
         val slug = ChoreographyCompiler.sanitizeSlug(s.songTitle.ifBlank { media.displayName.substringBeforeLast('.') })
         val choreographyJs = compileCurrentChoreography()
+        val effectiveDuration = computeEffectiveDurationSec()
         val jobJson = buildJobMetadataJson(jobId, slug, s)
 
         viewModelScope.launch {
@@ -1281,7 +1326,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 choreographyJs = choreographyJs,
                 jobJson = jobJson,
                 startSec = s.startSec,
-                durationSec = s.durationSec,
+                durationSec = effectiveDuration,
                 fps = s.lookConfig.fps,
                 makeTiktokHd = true,
                 onProgress = { msg -> _uiState.update { it.copy(busyMessage = msg) } }
@@ -1587,7 +1632,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         statusMessage = "$savedCount video MP4 berhasil diunduh ke Galeri (Movies/KinetiCode)!"
                     )
                 }
-                refreshRenderedVideos()
+                viewModelScope.launch {
+            settingsStore.watermarkFlow.collect { savedWm ->
+                if (savedWm != null) {
+                    _uiState.update { it.copy(watermarkText = savedWm) }
+                }
+            }
+        }
+        refreshRenderedVideos()
             } else {
                 // Android 7-9 fallback: open artifact modal with extracted MP4 buttons ready for SAF CreateDocument
                 _uiState.update {
@@ -1619,7 +1671,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         statusMessage = "Tersimpan di Galeri: Movies/KinetiCode/${entry.fileName}"
                     )
                 }
-                refreshRenderedVideos()
+                viewModelScope.launch {
+            settingsStore.watermarkFlow.collect { savedWm ->
+                if (savedWm != null) {
+                    _uiState.update { it.copy(watermarkText = savedWm) }
+                }
+            }
+        }
+        refreshRenderedVideos()
             } else {
                 _uiState.update { it.copy(isBusy = false, busyMessage = "") }
                 onFallbackSaf(entry)

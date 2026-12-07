@@ -146,7 +146,7 @@ fun StudioScreen(
     onPickLrcFile: () -> Unit,
     onApplyTapSyncedLrc: (String) -> Unit,
     onAiAutoSyncWords: () -> Unit,
-    onSearchLrclib: (String) -> Unit,
+    onSearchLrclib: (String, Boolean) -> Unit,
     onSelectLrclibTrack: (LrclibTrack) -> Unit,
     onNudgeSync: (Double) -> Unit,
     onResetSync: () -> Unit,
@@ -1185,6 +1185,38 @@ fun StudioScreen(
                         )
                     }
                 }
+
+                // Watermark / Credit Editor (visible & persistent)
+                OutlinedTextField(
+                    value = state.watermarkText,
+                    onValueChange = onUpdateWatermarkText,
+                    label = { Text("Watermark / Credit (di kode & outro)", fontSize = 11.sp) },
+                    placeholder = {
+                        Text("// ig:@username_anda (kosongkan untuk sembunyi)", fontFamily = JetBrainsMonoFamily, fontSize = 11.5.sp, color = TextMuted)
+                    },
+                    singleLine = true,
+                    trailingIcon = {
+                        if (state.watermarkText.isNotBlank()) {
+                            IconButton(onClick = { onUpdateWatermarkText("") }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Hapus watermark", tint = TextMuted, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    },
+                    textStyle = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 12.sp, color = SyntaxGold),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SyntaxGold,
+                        unfocusedBorderColor = BorderHairline,
+                        focusedContainerColor = SurfaceCard,
+                        unfocusedContainerColor = SurfaceCard,
+                        cursorColor = Color.White,
+                        focusedLabelColor = SyntaxGold,
+                        unfocusedLabelColor = TextSecondary
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("inline_watermark_input")
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1531,6 +1563,10 @@ fun StudioScreen(
             onSearch = onSearchLrclib,
             onSelectTrack = { track ->
                 onSelectLrclibTrack(track)
+                showLrclibSearchDialog = false
+            },
+            onImportPlainText = { plainLyrics ->
+                onRawLrcChanged(plainLyrics)
                 showLrclibSearchDialog = false
             },
             onDismiss = { showLrclibSearchDialog = false }

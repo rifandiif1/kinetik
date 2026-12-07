@@ -308,7 +308,7 @@ private fun KinetiCodeApp(
                                 },
                                 onApplyTapSyncedLrc = vm::applyTapSyncedLrc,
                                 onAiAutoSyncWords = vm::autoSyncLyricsWithAi,
-                                onSearchLrclib = vm::searchLrclibLyrics,
+                                onSearchLrclib = { q, preferPlain -> vm.searchLrclibLyrics(q, preferPlain) },
                                 onSelectLrclibTrack = vm::selectLrclibTrack,
                                 onNudgeSync = vm::nudgeSyncOffset,
                                 onResetSync = vm::resetSyncOffset,

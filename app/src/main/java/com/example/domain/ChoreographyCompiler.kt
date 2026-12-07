@@ -152,14 +152,27 @@ object ChoreographyCompiler {
         }
     }
 
-    fun compile(input: CompileInput): String {
+    private fun computeTimeline(input: CompileInput): Triple<Double, Double, Double> {
         val sortedLyrics = input.lyrics.sortedBy { it.startSec }
         val maxLyricEnd = sortedLyrics.maxOfOrNull { it.endSec } ?: 12.0
-        val duration = if (input.durationSec >= 5.0) {
-            input.durationSec
-        } else {
-            max(input.durationSec, maxLyricEnd + 1.2).coerceAtLeast(6.0)
+        val baseDuration = max(input.durationSec, maxLyricEnd + 0.6).coerceAtLeast(5.0)
+        if (!input.lookConfig.outroEnabled) {
+            return Triple(baseDuration, baseDuration - 1.40, baseDuration)
         }
+        val closeT0 = max(maxLyricEnd + 0.22, baseDuration - 0.30)
+        val closeT1 = closeT0 + 0.30
+        val outroStartT = closeT1 + 0.16
+        // 4 lines: 0.14 + 0.45 + 0.10 + 0.42 + 0.12 + 0.72 + 0.10 + 0.38 = 2.43s, then 1.20s hold+fade
+        val finalDuration = outroStartT + 2.43 + 1.20
+        return Triple(finalDuration, closeT0, outroStartT)
+    }
+
+    fun computeEffectiveDurationSec(input: CompileInput): Double {
+        return computeTimeline(input).first
+    }
+
+    fun compile(input: CompileInput): String {
+        val (duration, _, computedOutroStart) = computeTimeline(input)
         val totalFrames = (duration * 120.0).roundToInt()
 
         val brand = input.songTitle.trim().uppercase(Locale.US).ifBlank { "UNTITLED" }
@@ -286,26 +299,22 @@ object ChoreographyCompiler {
         sb.appendLine("];")
         sb.appendLine()
 
-        // Poetic Terminal Execution Outro (slides up bottom terminal at the end of the clip)
-        val outroStartT = max(
-            (specs.lastOrNull()?.endT ?: (duration - 2.4)) + 0.12,
-            duration - 2.65
-        ).coerceIn(max(2.0, duration - 3.2), max(2.2, duration - 1.35))
+        // Poetic Terminal Execution Outro (slides up bottom terminal at the end of the clip and finishes right before video ends)
+        val outroStartT = computedOutroStart
         val outroPoeticMsg = look.outroMessage.trim().ifBlank {
             val cleanSong = input.songTitle.trim().takeIf { it.isNotBlank() && !it.equals("UNTITLED", ignoreCase = true) }
             if (cleanSong != null) "Still playing \"$cleanSong\" in my head..." else "Still thinking of you..."
         }
         val cleanCredit = input.watermarkText.trim().removePrefix("//").removePrefix("#").trim()
             .ifBlank { "KinetiCode · $artist" }
-        val outroSpan = max(1.1, duration - outroStartT)
-        val l1T0 = outroStartT + 0.12
-        val l1T1 = l1T0 + min(0.42, outroSpan * 0.24)
-        val l2T0 = l1T1 + 0.08
-        val l2T1 = l2T0 + min(0.38, outroSpan * 0.20)
-        val l3T0 = l2T1 + 0.10
-        val l3T1 = l3T0 + min(0.68, outroSpan * 0.34)
-        val l4T0 = l3T1 + 0.08
-        val l4T1 = min(duration - 0.12, l4T0 + 0.34).coerceAtLeast(l4T0 + 0.15)
+        val l1T0 = outroStartT + 0.14
+        val l1T1 = l1T0 + 0.45
+        val l2T0 = l1T1 + 0.10
+        val l2T1 = l2T0 + 0.42
+        val l3T0 = l2T1 + 0.12
+        val l3T1 = l3T0 + 0.72
+        val l4T0 = l3T1 + 0.10
+        val l4T1 = l4T0 + 0.38
         sb.appendLine("export const OUTRO_TERMINAL = {")
         sb.appendLine("  enabled: ${look.outroEnabled},")
         sb.appendLine("  startT: ${fmt(outroStartT)},")
@@ -423,64 +432,83 @@ object ChoreographyCompiler {
             )
         }
         val firstT = sortedLyrics.first().startSec
-        val headerEnd = if (firstT >= 0.45) {
-            0.38
+        val headerEnd = if (firstT >= 0.75) {
+            0.68
         } else {
-            min(0.22, max(0.10, firstT))
+            min(0.34, max(0.16, firstT))
         }
         val specs = mutableListOf<CodeLineSpec>()
 
-        // Line 01: `async function <penyanyi>(<JudulLagu>) {`
-        val headerTokens = when (skin) {
-            LanguageSkin.RUST -> listOf(
-                CodeTokenSpec("pub ", "kw", 0.00, headerEnd * 0.18),
-                CodeTokenSpec("async ", "kw", headerEnd * 0.18, headerEnd * 0.36),
-                CodeTokenSpec("fn ", "kw", headerEnd * 0.36, headerEnd * 0.50),
-                CodeTokenSpec(artistIdent, "fn", headerEnd * 0.50, headerEnd * 0.72),
-                CodeTokenSpec("(", "punct", headerEnd * 0.72, headerEnd * 0.76),
-                CodeTokenSpec(songParamIdent, "obj", headerEnd * 0.76, headerEnd * 0.88),
-                CodeTokenSpec(") ", "punct", headerEnd * 0.88, headerEnd * 0.93),
-                CodeTokenSpec("{", "punct", headerEnd * 0.93, headerEnd)
-            )
-            LanguageSkin.PYTHON -> listOf(
-                CodeTokenSpec("async ", "kw", 0.00, headerEnd * 0.25),
-                CodeTokenSpec("def ", "kw", headerEnd * 0.25, headerEnd * 0.45),
-                CodeTokenSpec(artistIdent, "fn", headerEnd * 0.45, headerEnd * 0.72),
-                CodeTokenSpec("(", "punct", headerEnd * 0.72, headerEnd * 0.76),
-                CodeTokenSpec(songParamIdent, "obj", headerEnd * 0.76, headerEnd * 0.88),
-                CodeTokenSpec("):", "punct", headerEnd * 0.88, headerEnd)
-            )
-            LanguageSkin.KOTLIN -> listOf(
-                CodeTokenSpec("suspend ", "kw", 0.00, headerEnd * 0.25),
-                CodeTokenSpec("fun ", "kw", headerEnd * 0.25, headerEnd * 0.45),
-                CodeTokenSpec(artistIdent, "fn", headerEnd * 0.45, headerEnd * 0.72),
-                CodeTokenSpec("(", "punct", headerEnd * 0.72, headerEnd * 0.76),
-                CodeTokenSpec(songParamIdent, "obj", headerEnd * 0.76, headerEnd * 0.88),
-                CodeTokenSpec(") ", "punct", headerEnd * 0.88, headerEnd * 0.93),
-                CodeTokenSpec("{", "punct", headerEnd * 0.93, headerEnd)
-            )
-            else -> listOf(
-                CodeTokenSpec("async ", "kw", 0.00, headerEnd * 0.22),
-                CodeTokenSpec("function ", "kw", headerEnd * 0.22, headerEnd * 0.46),
-                CodeTokenSpec(artistIdent, "fn", headerEnd * 0.46, headerEnd * 0.70),
-                CodeTokenSpec("(", "punct", headerEnd * 0.70, headerEnd * 0.75),
-                CodeTokenSpec(songParamIdent, "obj", headerEnd * 0.75, headerEnd * 0.88),
-                CodeTokenSpec(") ", "punct", headerEnd * 0.88, headerEnd * 0.93),
-                CodeTokenSpec("{", "punct", headerEnd * 0.93, headerEnd)
-            )
-        }
+        // Line 01: Realistic file header comment (`// @kineticode · <fileName>`)
+        val commentPrefix = if (skin == LanguageSkin.PYTHON) "# " else "// "
+        val introCommentEnd = headerEnd * 0.42
+        val introCommentText = "${commentPrefix}@kineticode · $fileName"
         specs.add(
             CodeLineSpec(
                 num = "01",
                 indent = 0,
+                tokens = listOf(
+                    CodeTokenSpec(introCommentText, "comment", 0.00, introCommentEnd, italic = true)
+                ),
+                cursorColor = "#ffffff",
+                startT = 0.00,
+                endT = introCommentEnd
+            )
+        )
+
+        // Line 02: `async function <penyanyi>(<JudulLagu>) {`
+        val fnStart = introCommentEnd
+        val fnSpan = max(0.10, headerEnd - fnStart)
+        val headerTokens = when (skin) {
+            LanguageSkin.RUST -> listOf(
+                CodeTokenSpec("pub ", "kw", fnStart, fnStart + fnSpan * 0.18),
+                CodeTokenSpec("async ", "kw", fnStart + fnSpan * 0.18, fnStart + fnSpan * 0.36),
+                CodeTokenSpec("fn ", "kw", fnStart + fnSpan * 0.36, fnStart + fnSpan * 0.50),
+                CodeTokenSpec(artistIdent, "fn", fnStart + fnSpan * 0.50, fnStart + fnSpan * 0.72),
+                CodeTokenSpec("(", "punct", fnStart + fnSpan * 0.72, fnStart + fnSpan * 0.76),
+                CodeTokenSpec(songParamIdent, "obj", fnStart + fnSpan * 0.76, fnStart + fnSpan * 0.88),
+                CodeTokenSpec(") ", "punct", fnStart + fnSpan * 0.88, fnStart + fnSpan * 0.93),
+                CodeTokenSpec("{", "punct", fnStart + fnSpan * 0.93, headerEnd)
+            )
+            LanguageSkin.PYTHON -> listOf(
+                CodeTokenSpec("async ", "kw", fnStart, fnStart + fnSpan * 0.25),
+                CodeTokenSpec("def ", "kw", fnStart + fnSpan * 0.25, fnStart + fnSpan * 0.45),
+                CodeTokenSpec(artistIdent, "fn", fnStart + fnSpan * 0.45, fnStart + fnSpan * 0.72),
+                CodeTokenSpec("(", "punct", fnStart + fnSpan * 0.72, fnStart + fnSpan * 0.76),
+                CodeTokenSpec(songParamIdent, "obj", fnStart + fnSpan * 0.76, fnStart + fnSpan * 0.88),
+                CodeTokenSpec("):", "punct", fnStart + fnSpan * 0.88, headerEnd)
+            )
+            LanguageSkin.KOTLIN -> listOf(
+                CodeTokenSpec("suspend ", "kw", fnStart, fnStart + fnSpan * 0.25),
+                CodeTokenSpec("fun ", "kw", fnStart + fnSpan * 0.25, fnStart + fnSpan * 0.45),
+                CodeTokenSpec(artistIdent, "fn", fnStart + fnSpan * 0.45, fnStart + fnSpan * 0.72),
+                CodeTokenSpec("(", "punct", fnStart + fnSpan * 0.72, fnStart + fnSpan * 0.76),
+                CodeTokenSpec(songParamIdent, "obj", fnStart + fnSpan * 0.76, fnStart + fnSpan * 0.88),
+                CodeTokenSpec(") ", "punct", fnStart + fnSpan * 0.88, fnStart + fnSpan * 0.93),
+                CodeTokenSpec("{", "punct", fnStart + fnSpan * 0.93, headerEnd)
+            )
+            else -> listOf(
+                CodeTokenSpec("async ", "kw", fnStart, fnStart + fnSpan * 0.22),
+                CodeTokenSpec("function ", "kw", fnStart + fnSpan * 0.22, fnStart + fnSpan * 0.46),
+                CodeTokenSpec(artistIdent, "fn", fnStart + fnSpan * 0.46, fnStart + fnSpan * 0.70),
+                CodeTokenSpec("(", "punct", fnStart + fnSpan * 0.70, fnStart + fnSpan * 0.75),
+                CodeTokenSpec(songParamIdent, "obj", fnStart + fnSpan * 0.75, fnStart + fnSpan * 0.88),
+                CodeTokenSpec(") ", "punct", fnStart + fnSpan * 0.88, fnStart + fnSpan * 0.93),
+                CodeTokenSpec("{", "punct", fnStart + fnSpan * 0.93, headerEnd)
+            )
+        }
+        specs.add(
+            CodeLineSpec(
+                num = "02",
+                indent = 0,
                 tokens = headerTokens,
                 cursorColor = "#ffffff",
-                startT = 0.0,
+                startT = fnStart,
                 endT = headerEnd
             )
         )
 
-        var lineCounter = 2
+        var lineCounter = 3
         val totalSpokenCount = sortedLyrics.count { !it.isPauseComment }
         val lastSpokenIdx = sortedLyrics.indexOfLast { !it.isPauseComment }
         val watermarkAfterSpoken = when {
@@ -602,9 +630,14 @@ object ChoreographyCompiler {
             }
         }
 
-        // Closing brace line matching screenshot line 17 (`}`)
-        val closeT0 = (input.durationSec - 1.40).coerceAtLeast((specs.lastOrNull()?.endT ?: 4.0) + 0.18)
-        val closeT1 = (closeT0 + 0.30).coerceAtMost(max(closeT0 + 0.15, input.durationSec - 0.25))
+        // Closing brace line matching screenshot (`}`)
+        val lastSpecEnd = specs.lastOrNull()?.endT ?: 4.0
+        val closeT0 = if (input.lookConfig.outroEnabled) {
+            max(lastSpecEnd + 0.20, input.durationSec - 0.30)
+        } else {
+            (input.durationSec - 1.40).coerceAtLeast(lastSpecEnd + 0.18)
+        }
+        val closeT1 = closeT0 + 0.30
         val closeToken = if (skin == LanguageSkin.PYTHON) {
             CodeTokenSpec("# end $artistIdent", "comment", closeT0, closeT1, italic = true)
         } else {

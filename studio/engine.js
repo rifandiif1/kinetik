@@ -2302,7 +2302,7 @@ export async function createTypographyEngine(canvas) {
     gl.uniform1f(U(progComposite, 'uErrorGlitch'), errorGlitch);
 
     const fadeIn = smoothstep(0.0, 0.30, t);
-    const fadeOut = smoothstep(META.duration, META.duration - 1.35, t);
+    const fadeOut = smoothstep(META.duration, META.duration - 0.65, t);
     gl.uniform1f(U(progComposite, 'uMasterFade'), fadeIn * fadeOut);
 
     gl.drawArrays(gl.TRIANGLES, 0, 3);

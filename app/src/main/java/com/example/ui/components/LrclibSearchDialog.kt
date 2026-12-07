@@ -1,7 +1,10 @@
 package com.example.ui.components
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,8 +24,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -30,6 +35,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -43,6 +49,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -78,8 +86,9 @@ fun LrclibSearchDialog(
     isSearching: Boolean,
     results: List<LrclibTrack>,
     errorMessage: String?,
-    onSearch: (query: String) -> Unit,
+    onSearch: (query: String, preferPlainOvh: Boolean) -> Unit,
     onSelectTrack: (LrclibTrack) -> Unit,
+    onImportPlainText: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val defaultQuery = remember(initialArtist, initialTitle) {
@@ -88,12 +97,15 @@ fun LrclibSearchDialog(
             .joinToString(" ")
     }
     var query by remember { mutableStateOf(defaultQuery) }
+    var selectedSource by remember { mutableStateOf(0) } // 0 = LRCLIB+Auto, 1 = Lirik Polos (Ovh), 2 = Genius
     var hasTriggeredAutoSearch by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
 
     LaunchedEffect(defaultQuery) {
         if (!hasTriggeredAutoSearch && defaultQuery.isNotBlank() && results.isEmpty()) {
             hasTriggeredAutoSearch = true
-            onSearch(defaultQuery)
+            onSearch(defaultQuery, selectedSource == 1)
         }
     }
 
@@ -127,15 +139,15 @@ fun LrclibSearchDialog(
                     Icon(Icons.Filled.Lyrics, contentDescription = null, tint = SyntaxBlue, modifier = Modifier.size(20.dp))
                     Column {
                         Text(
-                            text = "LRCLIB ONLINE LYRICS",
+                            text = "ONLINE LYRICS · LRCLIB / POLOS / GENIUS",
                             fontFamily = JetBrainsMonoFamily,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             color = SyntaxBlue,
-                            letterSpacing = 1.2.sp
+                            letterSpacing = 1.1.sp
                         )
                         Text(
-                            text = "Cari Lirik .LRC Otomatis",
+                            text = "Cari Lirik Lagu",
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary
                         )
@@ -153,6 +165,39 @@ fun LrclibSearchDialog(
                 }
             }
 
+            // Source Selector Chips (LRCLIB | Lirik Polos | Genius)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf("LRCLIB", "Lirik Polos", "Genius").forEachIndexed { idx, label ->
+                    val active = selectedSource == idx
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (active) SyntaxBlue.copy(alpha = 0.18f) else SurfaceCard)
+                            .border(1.dp, if (active) SyntaxBlue else BorderHairline, RoundedCornerShape(10.dp))
+                            .clickable {
+                                selectedSource = idx
+                                if (idx != 2 && query.isNotBlank() && !isSearching) {
+                                    onSearch(query, idx == 1)
+                                }
+                            }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) SyntaxBlue else TextSecondary
+                        )
+                    }
+                }
+            }
+
             // Search Input + Go button
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -163,13 +208,20 @@ fun LrclibSearchDialog(
                     value = query,
                     onValueChange = { query = it },
                     placeholder = {
-                        Text("Penyanyi + Judul (mis. Avenged Sevenfold Dear God)", fontSize = 12.sp, color = TextMuted)
+                        Text("Penyanyi + Judul (mis. The 1975 About You)", fontSize = 12.sp, color = TextMuted)
                     },
                     singleLine = true,
                     textStyle = TextStyle(fontSize = 13.sp, color = TextPrimary),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = {
-                        if (query.isNotBlank() && !isSearching) onSearch(query)
+                        if (query.isNotBlank() && !isSearching) {
+                            if (selectedSource == 2) {
+                                val url = "https://genius.com/search?q=${Uri.encode(query.trim())}"
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                            } else {
+                                onSearch(query, selectedSource == 1)
+                            }
+                        }
                     }),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = SyntaxBlue,
@@ -185,16 +237,88 @@ fun LrclibSearchDialog(
                 )
 
                 Button(
-                    onClick = { onSearch(query) },
+                    onClick = {
+                        if (selectedSource == 2) {
+                            val url = "https://genius.com/search?q=${Uri.encode(query.trim())}"
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                        } else {
+                            onSearch(query, selectedSource == 1)
+                        }
+                    },
                     enabled = query.isNotBlank() && !isSearching,
                     colors = ButtonDefaults.buttonColors(containerColor = SyntaxBlue, contentColor = OledBlack),
                     shape = RoundedCornerShape(12.dp),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
                     modifier = Modifier.testTag("lrclib_search_submit_button")
                 ) {
-                    Icon(Icons.Filled.Search, contentDescription = "Cari", modifier = Modifier.size(18.dp))
+                    Icon(
+                        imageVector = if (selectedSource == 2) Icons.Filled.OpenInNew else Icons.Filled.Search,
+                        contentDescription = "Cari",
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
+
+            if (selectedSource == 2) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(OledBlack)
+                        .border(1.dp, BorderHairline, RoundedCornerShape(14.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Cari di Genius & Tempel Lirik Polos",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = SyntaxAmber
+                    )
+                    Text(
+                        text = "1. Ketuk tombol Buka Genius di bawah untuk mencari lagu di browser.\n2. Salin (Copy) teks liriknya dari halaman Genius.\n3. Kembali ke sini lalu ketuk Tempel dari Clipboard — siap langsung di-AI Sinkron!",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val url = "https://genius.com/search?q=${Uri.encode(query.trim())}"
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                            },
+                            enabled = query.isNotBlank(),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Filled.OpenInNew, contentDescription = null, tint = SyntaxAmber, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Buka Genius", color = SyntaxAmber, fontSize = 12.sp)
+                        }
+                        Button(
+                            onClick = {
+                                val pasted = clipboard.getText()?.text?.trim().orEmpty()
+                                if (pasted.isNotBlank()) {
+                                    // Strip Genius section headers like [Verse 1], [Chorus]
+                                    val cleaned = pasted.lines()
+                                        .map { it.trim() }
+                                        .filter { it.isNotBlank() && !(it.startsWith("[") && it.endsWith("]")) }
+                                        .joinToString("\n")
+                                    onImportPlainText(cleaned.ifBlank { pasted })
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = SyntaxEmerald, contentColor = OledBlack),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Filled.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Tempel Lirik", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
+                }
+            } else {
 
             // Results Body
             Box(
@@ -252,6 +376,7 @@ fun LrclibSearchDialog(
                         }
                     }
                 }
+            }
             }
         }
     }

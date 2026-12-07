@@ -19,6 +19,7 @@ class GitHubSettingsStore(private val context: Context) {
         val REPO = stringPreferencesKey("gh_repo")
         val BRANCH = stringPreferencesKey("gh_branch")
         val TOKEN = stringPreferencesKey("gh_token")
+        val WATERMARK = stringPreferencesKey("watermark_text")
     }
 
     private fun cleanBuildValue(raw: String): String {
@@ -42,6 +43,16 @@ class GitHubSettingsStore(private val context: Context) {
             branch = prefs[Keys.BRANCH].orEmpty().ifBlank { bakedBranch },
             token = prefs[Keys.TOKEN].orEmpty().ifBlank { bakedToken }
         )
+    }
+
+    val watermarkFlow: Flow<String?> = context.githubPrefs.data.map { prefs ->
+        prefs[Keys.WATERMARK]
+    }
+
+    suspend fun saveWatermark(text: String) {
+        context.githubPrefs.edit { prefs ->
+            prefs[Keys.WATERMARK] = text
+        }
     }
 
     suspend fun save(config: GitHubConfig) {
